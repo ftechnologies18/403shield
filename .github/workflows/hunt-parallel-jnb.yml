@@ -121,24 +121,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # N°356 — FAUSSE VICTOIRE du run #244 (02/12 02:19) : l'API Compute
-          # renvoie exit 0 avec sortie VIDE sur une tenancy sans aucun
-          # enregistrement d'instance (preuve N°355 : rejeu à l'identique) —
-          # l'ancienne garde lisait « vide » comme « présent » ([ "$N" != "0" ]
-          # est vrai pour N="" ; aggravé par le fallback « || echo 1 »).
-          # Déclencheur : la purge du dernier enregistrement (pont E5 terminé
-          # par Oracle le 01/12 08:55:31) a vidé la liste pour la première
-          # fois de la chasse. Désormais : victoire UNIQUEMENT sur un
-          # décompte numérique > 0 ; sortie vide/erreur = garde INDÉTERMINÉE
-          # → ni victoire ni tir, sortie verte (re-vérification au passage
-          # suivant ; le re-contrôle au tir reste l'autorité finale).
-          RAW="$(oci compute instance list --compartment-id "$TEN" --all \
-            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED' && shape=='VM.Standard.A1.Flex'] | length(@)" --raw-output 2>/dev/null)" || RAW=""
-          N="$(printf '%s' "$RAW" | tr -d '[:space:]')"
-          if ! [[ "$N" =~ ^[0-9]+$ ]]; then N="?"; fi
-          if [ "$N" = "?" ]; then
-            echo "::notice::[JNB] garde indéterminée (sortie API vide ou en erreur) — ni victoire ni tir ce passage, sortie propre."
+          # N°356 + N°356-bis — FAUSSE VICTOIRE du run #244 (02/12 02:19) :
+          # sur une tenancy VIDE, « oci compute instance list --all » renvoie
+          # exit 0 avec une sortie VIDE (preuve N°355 : rejeu à l'identique ;
+          # réciproque vérifiée sur Marseille : liste non vide → JSON normal).
+          # L'ancienne garde (« || echo 1 » + [ "$N" != "0" ]) lisait la
+          # chaîne vide comme « instance présente ». Lecture robuste 3 états :
+          #   - erreur API (exit ≠ 0) → garde INDÉTERMINÉE : ni victoire ni tir ;
+          #   - exit 0 + sortie vide  → liste VIDE : N=0 DÉFINITIF (la chasse
+          #     continue et PEUT tirer — sans ça, plus aucune capture possible
+          #     tant que la tenancy est vide) ;
+          #   - exit 0 + JSON         → décompte jq : N>0 = victoire, N=0 = continue.
+          set +e
+          oci compute instance list --compartment-id "$TEN" --all > /tmp/guard-jnb.json 2>/dev/null
+          RC=$?
+          set -e
+          if [ $RC -ne 0 ]; then
+            echo "::notice::[JNB] garde indéterminée (erreur API Compute) — ni victoire ni tir ce passage, sortie propre."
             exit 0
+          fi
+          if [ -s /tmp/guard-jnb.json ]; then
+            N="$(jq '[.data[] | select(."display-name"=="mikcloud-jnb-a1" and ."lifecycle-state"!="TERMINATED" and .shape=="VM.Standard.A1.Flex")] | length' /tmp/guard-jnb.json)"
+          else
+            N=0
           fi
           if [ "$N" != "0" ]; then
             echo "::notice::[JNB] mikcloud-jnb-a1 déjà présente (décompte confirmé : $N) — les DEUX chasseurs JNB se désactivent."
@@ -188,17 +193,30 @@ jobs:
           # Le chasseur principal (boucle E5 v3 ou cron nocturne) a pu
           # capturer entre notre sonde et maintenant : si une A1 JNB existe
           # déjà, on s'arrête NET — pas de double mikcloud-jnb-a1 possible.
-          # N°356 — même validation numérique que la garde : « déjà capturée
-          # » UNIQUEMENT sur décompte confirmé ; indéterminé (sortie vide ou
-          # erreur API) → abandon du tir SANS issue ni désactivation (le
-          # « || echo 1 » historique fabriquait une victoire sur simple
-          # erreur API au moment précis du tir).
-          RAW="$(oci compute instance list --compartment-id "$TEN" --all \
-            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED'] | length(@)" --raw-output 2>/dev/null)" || RAW=""
-          N="$(printf '%s' "$RAW" | tr -d '[:space:]')"
-          if ! [[ "$N" =~ ^[0-9]+$ ]]; then
-            echo "::notice::Re-contrôle au tir INDÉTERMINÉ (sortie API vide ou en erreur) — abandon du tir, aucun changement d'état."
+          # N°356-bis — re-contrôle 3 états (cf. garde) avec confirmation par
+          # UN SEUL retry si la sortie est vide (jamais de boucle — budget
+          # anti-429, doctrine N°270) : erreur API → abandon du tir SANS issue
+          # ni désactivation ; liste vide confirmée → N=0, tir AUTORISÉ ;
+          # N>0 → « déjà capturée » (victoire de l'autre moteur).
+          set +e
+          oci compute instance list --compartment-id "$TEN" --all > /tmp/tir-recheck.json 2>/dev/null
+          RC=$?
+          set -e
+          if [ $RC -eq 0 ] && [ ! -s /tmp/tir-recheck.json ]; then
+            sleep 3
+            set +e
+            oci compute instance list --compartment-id "$TEN" --all > /tmp/tir-recheck.json 2>/dev/null
+            RC=$?
+            set -e
+          fi
+          if [ $RC -ne 0 ]; then
+            echo "::notice::Re-contrôle au tir INDÉTERMINÉ (erreur API) — abandon du tir, aucun changement d'état."
             exit 0
+          fi
+          if [ -s /tmp/tir-recheck.json ]; then
+            N="$(jq '[.data[] | select(."display-name"=="mikcloud-jnb-a1" and ."lifecycle-state"!="TERMINATED")] | length' /tmp/tir-recheck.json)"
+          else
+            N=0
           fi
           if [ "$N" != "0" ]; then
             echo "::notice::A1 JNB apparue entre la sonde et le tir (autre moteur plus rapide, décompte : $N) — abandon propre du tir."

@@ -148,31 +148,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # N°356 — FAUSSE VICTOIRE constatée côté chasseur parallèle (run
-          # #244, 02/12 02:19) : l'API Compute renvoie exit 0 avec sortie
-          # VIDE sur une tenancy sans aucun enregistrement (preuve N°355 :
-          # rejeu à l'identique) — l'ancienne garde lisait « vide » comme
-          # « présent » ([ "$N" != "0" ] est vrai pour N="" ; aggravé par le
-          # fallback « || echo 1 »). Déclencheur : la purge du dernier
-          # enregistrement (pont E5 terminé par Oracle le 01/12 08:55:31) a
-          # vidé la liste pour la première fois de la chasse. Désormais :
-          # victoire UNIQUEMENT sur un décompte numérique > 0 ; sortie
-          # vide/erreur = garde INDÉTERMINÉE → ni victoire ni tir ce passage.
-          RAW="$(oci compute instance list --compartment-id "$TEN" --all \
-            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED' && shape=='VM.Standard.A1.Flex'] | length(@)" --raw-output 2>/dev/null)" || RAW=""
-          N="$(printf '%s' "$RAW" | tr -d '[:space:]')"
-          if ! [[ "$N" =~ ^[0-9]+$ ]]; then N="?"; fi
-          if [ "$N" = "?" ]; then
-            echo "::notice::[JNB] garde indéterminée (sortie API vide ou en erreur) — ni victoire ni tir ce passage, sortie propre."
+          # N°356 + N°356-bis — FAUSSE VICTOIRE constatée côté chasseur
+          # parallèle (run #244, 02/12 02:19) : sur une tenancy VIDE,
+          # « oci compute instance list --all » renvoie exit 0 avec une
+          # sortie VIDE (preuve N°355 : rejeu à l'identique ; réciproque
+          # vérifiée sur Marseille : liste non vide → JSON normal).
+          # L'ancienne garde (« || echo 1 » + [ "$N" != "0" ]) lisait la
+          # chaîne vide comme « instance présente ». Lecture robuste 3 états :
+          #   - erreur API (exit ≠ 0) → garde INDÉTERMINÉE : ni victoire ni tir ;
+          #   - exit 0 + sortie vide  → liste VIDE : N=0/M=0 DÉFINITIFS (la
+          #     chasse continue et PEUT tirer) ;
+          #   - exit 0 + JSON         → décompte jq (A1, micro et état depuis
+          #     le MÊME JSON — une seule requête API au lieu de trois).
+          set +e
+          oci compute instance list --compartment-id "$TEN" --all > /tmp/guard-jnb.json 2>/dev/null
+          RC=$?
+          set -e
+          if [ $RC -ne 0 ]; then
+            echo "::notice::[JNB] garde indéterminée (erreur API Compute) — ni victoire ni tir ce passage, sortie propre."
             exit 0
+          fi
+          if [ -s /tmp/guard-jnb.json ]; then
+            N="$(jq '[.data[] | select(."display-name"=="mikcloud-jnb-a1" and ."lifecycle-state"!="TERMINATED" and .shape=="VM.Standard.A1.Flex")] | length' /tmp/guard-jnb.json)"
+            M="$(jq '[.data[] | select(."display-name"=="mikcloud-jnb-micro" and ."lifecycle-state"!="TERMINATED")] | length' /tmp/guard-jnb.json)"
+          else
+            N=0
+            M=0
           fi
           if [ "$N" != "0" ]; then
             echo "::notice::[JNB] mikcloud-jnb-a1 déjà présente (décompte confirmé : $N — victoire, possiblement par l'autre moteur) : les DEUX chasseurs JNB se désactivent."
             HAS_ISSUE="$(gh issue list --state open --limit 100 --json title -q '.[].title' | grep -cF '[JNB] A1 capturée' || true)"
             if [ "${HAS_ISSUE:-0}" = "0" ]; then
-              VMSTATE="$(oci compute instance list --compartment-id "$TEN" --all \
-                --query "data[?\"display-name\"=='mikcloud-jnb-a1'] | [0].\"lifecycle-state\"" --raw-output 2>/dev/null || echo '?')"
-              VMSTATE="${VMSTATE:-inconnu}"
+              VMSTATE="$(jq -r '[.data[] | select(."display-name"=="mikcloud-jnb-a1")][0]."lifecycle-state" // "inconnu"' /tmp/guard-jnb.json)"
               gh issue create --title "[JNB] A1 capturée — usage « autres fins » à définir" --body "Tenancy JNB « autres fins » (N°268) — détecté par la garde du chasseur : capture effectuée par l'un des deux moteurs (boucle E5 ou chasseur GitHub). Une A1.Flex mikcloud-jnb-a1 est active dans la tenancy Johannesburg (état : $VMSTATE). La production Marseille (mikcloud-backend, autre tenancy) est invisible et intouchable par construction ; l'IP réservée 84.12.85.241 (pont E5) et l'IP prod 84.235.228.160 ne sont jamais touchées (tir en IP éphémère). Cloud-init volontairement INERT : usage « autres fins » à décider par l'exploitant. Auto-désactivation des deux chasseurs JNB effectuée (hunt-a1-jnb + hunt-parallel-jnb) ; la boucle du pont E5 s'éteindra d'elle-même en constatant hunt-a1-jnb.yml désactivé."
             fi
             gh workflow disable hunt-a1-jnb.yml
@@ -181,17 +188,11 @@ jobs:
             exit 0
           fi
           echo "Pas d'A1 en tenancy JNB (décompte : $N) — la chasse continue."
-          # N°241 : comptage du micro de secours (une seule capture voulue).
-          # N°356 : même validation numérique — indéterminé → cible #5 écartée
-          # ce passage (prudence), sans fausse « victoire micro ».
-          RAWM="$(oci compute instance list --compartment-id "$TEN" --all \
-            --query "data[?\"display-name\"=='mikcloud-jnb-micro' && \"lifecycle-state\"!='TERMINATED'] | length(@)" --raw-output 2>/dev/null)" || RAWM=""
-          M="$(printf '%s' "$RAWM" | tr -d '[:space:]')"
-          if ! [[ "$M" =~ ^[0-9]+$ ]]; then M="?"; fi
+          # N°241 : comptage du micro de secours (une seule capture voulue) —
+          # décompte déjà fait depuis le MÊME JSON (N°356-bis : une seule
+          # requête API pour A1 + micro + état).
           echo "micro=$M" >> "$GITHUB_OUTPUT"
-          if [ "$M" = "?" ]; then
-            echo "Comptage micro indéterminé (sortie API vide ou en erreur) — cible #5 écartée ce passage par prudence."
-          elif [ "$M" != "0" ]; then
+          if [ "$M" != "0" ]; then
             echo "Micro JNB de secours déjà présent — cible #5 retirée du tir (la chasse A1 continue)."
           fi
 

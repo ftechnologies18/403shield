@@ -26,11 +26,14 @@
 >   purgé de la liste entre le 01/12 15:55 (run #2808 : liste encore
 >   non vide, garde N=0) et le 02/12 02:19 — **vidant la liste pour la
 >   première fois de la chasse** et activant le bug latent.
-> - **Correctif posé le même jour** : les gardes des DEUX chasseurs (et le
->   re-contrôle au tir) ne déclarent plus la victoire que sur un
->   **décompte numérique confirmé > 0** ; sortie vide/erreur API = garde
->   INDÉTERMINÉE → ni victoire ni tir, sortie verte (re-vérification au
->   passage suivant). Comptage micro : même validation.
+> - **Correctif posé le même jour** (N°356 + affinage N°357) : les gardes des
+>   DEUX chasseurs et le re-contrôle au tir lisent l'inventaire en **3 états**
+>   — erreur API (exit ≠ 0) = garde INDÉTERMINÉE (ni victoire ni tir) ;
+>   **exit 0 + sortie vide = liste VIDE = N=0 DÉFINITIF** (la chasse continue
+>   et peut tirer) ; exit 0 + JSON = décompte jq (victoire uniquement sur
+>   N>0 confirmé). Au tir : UN SEUL retry de confirmation sur sortie vide
+>   (anti-429, N°270). Le chasseur principal décompte A1 + micro + état depuis
+>   le même JSON (1 requête API au lieu de 3).
 > - Chasseurs **réarmés** après correctif (état armé = volonté initiale de
 >   l'exploitant, les Gestes 1/2 restent valides). L'issue #78 est fermée
 >   comme fausse alerte (commentaire de preuve).

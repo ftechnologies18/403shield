@@ -10,6 +10,36 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-02 — N°357 — **AFFINAGE DU CORRECTIF N°356 (3 états) : « exit 0 + sortie vide » = liste VIDE = N=0 DÉFINITIF — la chasse doit pouvoir TIRER sur tenancy vide, sinon elle ne pourrait plus jamais capturer ; seul exit ≠ 0 (erreur API) reste INDÉTERMINÉ**
+
+### Le sur-corrige détecté et éliminé
+- La première mouture du correctif N°356 (validée en direct par le run #245 :
+  plus aucune fausse victoire) traitait TOUTE sortie non numérique comme
+  « indéterminée » — y compris la sortie VIDE. Or celle-ci est le comportement
+  **normal et systématique** de `oci compute instance list --all` sur une
+  tenancy vide (preuve N°355 ; réciproque vérifiée sur Marseille : liste non
+  vide → JSON normal). Conséquence : tant que la tenancy JNB serait vide
+  (c'est-à-dire jusqu'à la capture elle-même), la garde serait toujours
+  « indéterminée » et le re-contrôle au tir avorterait chaque tir → **la
+  chasse n'aurait plus jamais pu capturer**.
+- **Lecture robuste en 3 états, posée dans les DEUX chasseurs** :
+  - erreur API (exit ≠ 0) → garde INDÉTERMINÉE : ni victoire ni tir (run vert,
+    re-vérification au passage suivant) ;
+  - exit 0 + sortie vide → liste VIDE : **N=0 DÉFINITIF** — la chasse continue
+    et PEUT tirer ;
+  - exit 0 + JSON → décompte jq : N>0 = victoire (décompte à l'appui), N=0 =
+    continue.
+- Re-contrôle au tir (chasseur parallèle) : même logique + **UN SEUL retry de
+  confirmation** quand la sortie est vide (doctrine anti-429 N°270, jamais de
+  boucle) avant d'autoriser le tir sur liste vide confirmée.
+- Bonus chasseur principal : A1, micro et état d'instance sont décomptés depuis
+  le MÊME JSON — **une seule requête API au lieu de trois** par passage
+  (ménagement du budget anti-429).
+- Validation en direct : dispatch du chasseur parallèle sur tenancy vide →
+  « Pas d'A1 en tenancy JNB (décompte : 0) — la chasse continue », sonde OK,
+  aucun tir (pools rouges), aucune issue, chasseurs actifs.
+- Commit `[skip ci]` : workflows uniquement.
+
 ## 2026-12-02 — N°356 — **FAUSSE VICTOIRE JNB DÉMONTRÉE ET CORRIGÉE : la « capture A1 » du run #244 n'a jamais eu lieu (CreateInstance = 0 au journal d'audit OCI, inventaire vide, HTTP 200 au smoking gun) — bug de garde « sortie vide ≠ 0 » activé par la purge du pont E5, gardes des DEUX chasseurs corrigées, chasse réarmée**
 
 ### Le verdict (enquête N°355, hunt-audit run #7 — preuves en main)
