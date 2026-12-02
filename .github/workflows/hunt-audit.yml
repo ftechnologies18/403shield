@@ -176,8 +176,8 @@ jobs:
           chmod 600 ~/.oci/config ~/.oci/oci_api_key.pem
           oci iam region-subscription list > /tmp/regions.json
           echo "auth OCI OK (JNB)."
-          echo "── Régions souscrites de la tenancy JNB (où la console s'ouvre vs où vivent les instances) :"
-          jq -r '.data[] | "  \(.["region-name"] // "?") | \(if .["is-home-region"] then "HOME ← la console s'y ouvre par défaut" else "région secondaire" end) | \(.state // "?")"' /tmp/regions.json
+          echo "── Régions souscrites de la tenancy JNB (HOME = celle où la console s'ouvre) :"
+          jq -r '.data[] | "  \(.["region-name"] // "?") | \(if .["is-home-region"] then "HOME ← ouverture console par défaut" else "région secondaire" end) | \(.state // "?")"' /tmp/regions.json
 
       - name: Inventaire instances JNB (SANS étouffement d'erreur — exit code affiché)
         run: |
