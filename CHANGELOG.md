@@ -10,6 +10,42 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-02 — N°354 — **FRAMER-MOTION 13.5.1 → 14.14.0 (frontend) : passage de la ligne majeure 14 — absorption de la PR Dependabot #72 à la dernière stable de la gamme, API publique intacte, portes qualité vertes**
+
+### Le geste (traitement de la PR #72 demandé par l'exploitant)
+- La PR Dependabot #72 (ouverte le 22/10, passée `dirty` après N°353)
+  demandait framer-motion 13.2.0 → 14.3.0 dans `/frontend` ; absorbée
+  conformément à la convention N°353 en montant directement à la **dernière
+  stable de la ligne 14 : 14.14.0** (`^14.3.0` résout au plus récent).
+- **Analyse du saut majeur 13 → 14** : le seul breaking change recensé
+  (14.0.0, 2026-10-02) retire des **APIs internes** de compatibilité croisée
+  framer-motion/motion-dom/motion-utils restaurées en 13.5.1 pour les lignes
+  13.0–13.4 — l'API publique n'est pas touchée. Inventaire exhaustif des
+  imports du frontend : `motion`, `AnimatePresence`, `useAnimate`,
+  `useAnimationControls`, `useInView`, `useReducedMotion`, type `Variants` —
+  100 % surface publique, zéro API interne. tunnel-console : non concerné
+  (framer-motion absent).
+- Zone d'impact : ~20 fichiers clients (landing `reveal.tsx`, hotspot —
+  login-screen, app-shell, mascot, dialogs/vues —, join/[token],
+  reset-password, wifi) ; les commentaires de découpage de bundle dans
+  `globals.css` restent exacts (chunks dédiés inchangés).
+
+### Vérifications (portes qualité, avant push)
+- `tsgo --noEmit` : **0 erreur** ; `eslint .` : **0 erreur, 14 avertissements
+  préexistants** (strictement identiques à l'avant-bump — aucun nouveau
+  avertissement lié à la v14) ; `next build` : **réussi** (toutes routes
+  SSG/statiques/dynamiques, Next.js 16.4.6).
+- Smoke test runtime du build de production : `/`, `/hotspot`, `/login` →
+  HTTP 200, aucune erreur d'hydratation ni de SSR dans le log serveur.
+
+### Déploiement & traçabilité
+- Push `main` → CI GitHub (frontend) puis déploiement automatique Vercel ;
+  `deploy-oracle.yml` ne se déclenche pas (aucun changement `backend/`) ;
+  aucune incidence base de données (dépendance frontend pur — la réplication
+  nocturne ops-db-hybrid couvre le reste).
+- PR #72 : la version posée dans `main` satisfait `>= 14.3.0` →
+  auto-fermeture Dependabot attendue.
+
 ## 2026-12-02 — N°353 — **AUDIT DE DÉPÔT & MISE À JOUR DES DÉPENDANCES VERS LES DERNIÈRES STABLES : Next.js 16.4.6 (corrige 2 RCE critiques non authentifiées + 1 DoS en production), React 19.3.1, pgx 5.13.0, x/crypto 0.59 — le retour d'audit passe de 36+13 vulnérabilités (dont 3+3 critiques) à 4 résiduelles dev-only côté frontend, 0 côté console tunnels et 0 atteignable côté backend (govulncheck)**
 
 ### Le geste (audit de dépôt demandé par l'exploitant)
