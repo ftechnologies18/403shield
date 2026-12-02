@@ -25,6 +25,21 @@ name: hunt-audit
 # workflow_dispatch UNIQUEMENT, aucun secret échoé (le coffre fournit la
 # clé API au runner ; le OCID de tenancy ci-dessous est déjà public dans
 # hunt-a1.yml).
+#
+# ═══ N°355 (02/12/2026) — EXTENSION JNB : enquête « fausse victoire » ═══
+# La garde du chasseur parallèle (run #244, 02/12 02:19:36) a signalé
+# « mikcloud-jnb-a1 déjà présente » et désarmé les DEUX chasseurs JNB —
+# mais l'exploitant ne voit AUCUNE A1 en console. Or la garde étouffe les
+# erreurs API (« 2>/dev/null || echo 1 ») : toute erreur Compute (429,
+# 5xx, réseau) se lit comme une victoire. Le job « jnb » ci-dessous
+# tranche par interrogation DIRECTE de la tenancy JNB (coffre OCI_*_JNB) :
+#   1. inventaire complet SANS étouffement (exit code + erreur affichés) ;
+#   2. rejeu exact de la requête de garde du run #244 ;
+#   3. journal d'audit OCI (72 h) : CreateInstance/TerminateInstance +
+#      statut des réponses des ListInstances — le smoking gun d'un 429/5xx
+#      à la seconde exacte de la « victoire ».
+# Lecture seule, aucune écriture (OCI ni GitHub), acteurs/IPs jamais
+# imprimés en clair (dépôt public — noms d'instances déjà publics).
 
 on:
   workflow_dispatch: {}
@@ -119,4 +134,143 @@ jobs:
             echo "→ 84.12.85.241 (IP réservée du pont) : $RESERVED — conforme si ACTIVE."
           else
             echo "⚠ 84.12.85.241 absente de la liste — à investiguer immédiatement."
+          fi
+
+  # ═══════════════════════════════════════════════════════════════════
+  # N°355 — ENQUÊTE JNB : la garde du run #244 a-t-elle vu une VRAIE
+  # instance, ou son appel API a-t-il échoué (« || echo 1 ») ? Lecture
+  # seule stricte, coffre dédié OCI_*_JNB, aucun token GitHub requis.
+  # ═══════════════════════════════════════════════════════════════════
+  jnb:
+    name: Enquête JNB — fausse victoire du 02/12 02:19 ?
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Même OCID que hunt-parallel-jnb.yml (déjà public dans le dépôt).
+      TEN: ocid1.tenancy.oc1..aaaaaaaa5lipoqjckcohkzca6uc42svliyvuaw7cl33ef5546mhcv4xf7kxq
+    steps:
+      - name: OCI CLI + profil JNB (coffre dédié — aucune sortie)
+        env:
+          OCI_USER: ${{ secrets.OCI_CLI_USER_JNB }}
+          OCI_TENANCY: ${{ secrets.OCI_CLI_TENANCY_JNB }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_CLI_FINGERPRINT_JNB }}
+          OCI_REGION: ${{ secrets.OCI_CLI_REGION_JNB }}
+          OCI_KEY: ${{ secrets.OCI_API_KEY_JNB }}
+        run: |
+          if [ -z "$OCI_USER" ] || [ -z "$OCI_TENANCY" ] || [ -z "$OCI_FINGERPRINT" ] || [ -z "$OCI_REGION" ] || [ -z "$OCI_KEY" ]; then
+            echo "✗ Coffre OCI_*_JNB incomplet — l'enquête ne peut pas trancher (Geste 1/2 refaire ?)."
+            exit 1
+          fi
+          python3 -m pip install --quiet oci-cli \
+            || python3 -m pip install --quiet --break-system-packages oci-cli
+          mkdir -p ~/.oci
+          {
+            echo "[DEFAULT]"
+            echo "user=$OCI_USER"
+            echo "fingerprint=$OCI_FINGERPRINT"
+            echo "tenancy=$OCI_TENANCY"
+            echo "region=$OCI_REGION"
+            echo "key_file=$HOME/.oci/oci_api_key.pem"
+          } > ~/.oci/config
+          printf '%s\n' "$OCI_KEY" > ~/.oci/oci_api_key.pem
+          chmod 600 ~/.oci/config ~/.oci/oci_api_key.pem
+          oci iam region-subscription list > /tmp/regions.json
+          echo "auth OCI OK (JNB)."
+          echo "── Régions souscrites de la tenancy JNB (où la console s'ouvre vs où vivent les instances) :"
+          jq -r '.data[] | "  \(.["region-name"] // "?") | \(if .["is-home-region"] then "HOME ← la console s'y ouvre par défaut" else "région secondaire" end) | \(.state // "?")"' /tmp/regions.json
+
+      - name: Inventaire instances JNB (SANS étouffement d'erreur — exit code affiché)
+        run: |
+          echo "═══ Inventaire instances tenancy JNB (tous états, TERMINATED compris) ═══"
+          # N°355 — la garde des chasseurs fait « 2>/dev/null || echo 1 » :
+          # ici l'appel est fait À NU — une erreur API est AFFICHÉE comme
+          # telle, jamais confondue avec « instance présente ».
+          set +e
+          oci compute instance list --compartment-id "$TEN" --all > /tmp/instances-jnb.json 2>/tmp/instances-jnb.err
+          RC=$?
+          set -e
+          echo "→ exit code de l'appel API Compute : $RC"
+          if [ $RC -ne 0 ]; then
+            echo "✗ L'APPEL A ÉCHOUÉ — erreur complète :"
+            cat /tmp/instances-jnb.err
+          fi
+          if [ -s /tmp/instances-jnb.json ]; then
+            COUNT="$(jq '.data | length' /tmp/instances-jnb.json)"
+            echo "→ Total d'enregistrements d'instances (root, tous états) : $COUNT"
+            if [ "$COUNT" != "0" ]; then
+              echo "── Nom | Shape | État | AD | Créée le"
+              jq -r '.data[] | "  \(.["display-name"]) | \(.shape) | \(.["lifecycle-state"]) | \(.["availability-domain"]) | \(.["time-created"])"' /tmp/instances-jnb.json
+              echo "── Config OCPU/mémoire des A1 (cap Always Free N°267 : ≤ 2 OCPU / 12 Go) :"
+              jq -r '.data[] | select(.shape=="VM.Standard.A1.Flex") | "  A1 « \(.["display-name"]) » : \(.["shape-config"]["ocpus"] // "?") OCPU / \(.["shape-config"]["memory-in-gbs"] // "?") Go"' /tmp/instances-jnb.json
+            else
+              echo "  (aucun enregistrement d'instance, même TERMINATED)"
+            fi
+          fi
+
+      - name: Rejeu exact de la requête de garde (celle qui a « vu » la victoire au run #244)
+        run: |
+          echo "═══ Rejeu de la requête de garde N°268 (identique au run #244 du 02/12 02:19) ═══"
+          set +e
+          N="$(oci compute instance list --compartment-id "$TEN" --all \
+            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED' && shape=='VM.Standard.A1.Flex'] | length(@)" --raw-output 2>/tmp/guard.err)"
+          RC=$?
+          set -e
+          echo "→ N = ${N:-<vide>} (exit code $RC)"
+          if [ $RC -ne 0 ]; then
+            echo "→ ERREUR de l'appel (la garde du #244 l'aurait lue comme N=1) :"
+            cat /tmp/guard.err
+          elif [ "$N" = "0" ]; then
+            echo "→ L'API RÉPOND et dit : AUCUNE A1 active → la victoire du 02/12 était probablement un FAUX POSITIF."
+          else
+            echo "→ L'API RÉPOND et dit : une A1 active EXISTE (voir inventaire)."
+          fi
+
+      - name: Journal d'audit OCI (72 h) — créations/terminaisons + smoking gun ListInstances
+        run: |
+          echo "═══ Journal d'audit OCI — 72 h, tenancy JNB (root) ═══"
+          START="$(date -u -d '72 hours ago' +%Y-%m-%dT%H:%M:%S.000Z)"
+          END="$(date -u +%Y-%m-%dT%H:%M:%S.000Z)"
+          echo "→ fenêtre : $START → $END"
+          set +e
+          oci audit event list --compartment-id "$TEN" --start-time "$START" --end-time "$END" --all > /tmp/audit.json 2>/tmp/audit.err
+          RC=$?
+          set -e
+          if [ $RC -ne 0 ]; then
+            echo "(journal d'audit indisponible — non bloquant, l'inventaire suffit au verdict) :"
+            cat /tmp/audit.err
+            exit 0
+          fi
+          TOTAL="$(jq '.data | length' /tmp/audit.json)"
+          CREATE="$(jq '[.data[] | select(."event-type"=="com.oraclecloud.computeapi.CreateInstance")] | length' /tmp/audit.json)"
+          TERM="$(jq '[.data[] | select(."event-type"=="com.oraclecloud.computeapi.TerminateInstance")] | length' /tmp/audit.json)"
+          echo "→ événements totaux : $TOTAL | CreateInstance : $CREATE | TerminateInstance : $TERM"
+          echo "── Événements Create/Terminate Instance + toute mention « mikcloud-jnb » (72 h) :"
+          jq -r '.data[] | select((."event-type" | test("CreateInstance|TerminateInstance")) or (tostring | test("mikcloud-jnb"))) | "  \(.["event-time"] // "?") | \(.["event-type"] // "?") | \(.data."resource-name" // "?")"' /tmp/audit.json | sort | uniq | head -40
+          echo "── SMOKING GUN — ListInstances autour du run #244 (02/12 02:18 → 02:21) :"
+          jq -r '.data[] | select(."event-type" | test("ListInstances")) | select(."event-time" >= "2026-12-02T02:18:00" and ."event-time" <= "2026-12-02T02:21:00") | "  \(.["event-time"] // "?") | statut réponse : \((.data.response.status // "?") | tostring)"' /tmp/audit.json
+          echo "── ListInstances en ÉCHEC (statut ≠ 200) sur 72 h :"
+          jq -r '.data[] | select(."event-type" | test("ListInstances")) | select(((.data.response.status // 200) | tostring) != "200") | "  \(.["event-time"] // "?") | statut : \((.data.response.status // "?") | tostring)"' /tmp/audit.json | head -20
+
+      - name: Verdict JNB
+        run: |
+          echo "═══════════ VERDICT JNB ═══════════"
+          if [ -s /tmp/instances-jnb.json ]; then
+            A1_ANY="$(jq '[.data[] | select(."display-name"=="mikcloud-jnb-a1")] | length' /tmp/instances-jnb.json)"
+            A1_ACT="$(jq '[.data[] | select(."display-name"=="mikcloud-jnb-a1" and ."lifecycle-state"!="TERMINATED")] | length' /tmp/instances-jnb.json)"
+            MIC="$(jq '[.data[] | select(."display-name"=="mikcloud-jnb-micro" and ."lifecycle-state"!="TERMINATED")] | length' /tmp/instances-jnb.json)"
+            echo "  mikcloud-jnb-a1 (tous états)      : $A1_ANY"
+            echo "  mikcloud-jnb-a1 ACTIVE            : $A1_ACT"
+            echo "  mikcloud-jnb-micro ACTIVE         : $MIC"
+            if [ "$A1_ACT" != "0" ]; then
+              echo "★★★ L'A1 EXISTE ET EST ACTIVE — victoire du 02/12 RÉELLE. Console : région af-johannesburg-1, compartiment racine."
+            elif [ "$A1_ANY" != "0" ]; then
+              echo "⚠ Une mikcloud-jnb-a1 a EXISTÉ puis été TERMINÉE — voir le journal d'audit (qui, quand)."
+            else
+              echo "✗ AUCUNE mikcloud-jnb-a1 n'A JAMAIS EXISTÉ (même TERMINATED)."
+              echo "  → La « victoire » du run #244 (02/12 02:19) était un FAUX POSITIF de la garde"
+              echo "    (« || echo 1 » : erreur API lue comme instance présente). Les DEUX chasseurs"
+              echo "    JNB ont été désarmés par un artefact — décision de réarmement : à l'exploitant."
+            fi
+          else
+            echo "✗ Inventaire indisponible (appel Compute en échec ci-dessus) — voir l'erreur exacte."
           fi

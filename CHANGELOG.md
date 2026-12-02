@@ -10,6 +10,39 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-02 — N°355 — **ENQUÊTE JNB « fausse victoire » : extension read-only du workflow hunt-audit — la garde des chasseurs étouffe les erreurs API (« || echo 1 »), la « capture A1 » du run #244 (02/12 02:19) doit être vérifiée par interrogation directe de la tenancy**
+
+### Le constat (signalement exploitant)
+- Le run #244 du chasseur parallèle (02/12 02:19:36) a déclaré « mikcloud-jnb-a1
+  déjà présente », créé l'issue #78 et désarmé les DEUX chasseurs JNB — mais
+  **aucune capture n'est visible en console OCI** par l'exploitant, et
+  **aucun workflow GitHub n'a tiré** dans la fenêtre 01/12 15:55 → 02/12 02:19
+  (vérifié par l'API : seuls `ops-db-hybrid` et `standby-restore` — sans
+  rapport avec OCI Compute — ont tourné ; le pont E5 est mort depuis le 17/10,
+  N°348).
+- Cause probable identifiée : la garde des DEUX chasseurs JNB fait
+  `oci compute instance list … 2>/dev/null || echo 1` — **toute erreur API
+  Compute (429, 5xx, réseau) se lit comme une victoire** alors que l'appel
+  d'authentification IAM (endpoint distinct) avait réussi une seconde avant.
+
+### Le geste (outillage d'enquête, lecture seule stricte)
+- Nouveau job `jnb` dans `hunt-audit.yml` (workflow_dispatch, permissions {})
+  interrogeant la tenancy JNB via le coffre dédié `OCI_*_JNB` :
+  1. inventaire complet des instances **sans étouffement d'erreur** (exit
+     code + message affichés — une erreur API n'est plus confondue avec une
+     instance présente) + config OCPU/mémoire des A1 (cap Always Free N°267) ;
+  2. **rejeu exact** de la requête de garde du run #244 ;
+  3. **journal d'audit OCI sur 72 h** : CreateInstance/TerminateInstance +
+     statut des réponses ListInstances autour de 02:19 — le smoking gun d'un
+     429/5xx à la seconde exacte de la « victoire » ;
+  4. verdict explicite (A1 active / A1 ayant existé puis terminée / jamais
+     existée → faux positif).
+- Aucune écriture OCI ni GitHub, acteurs et IPs jamais imprimés (dépôt
+  public). L'inventaire liste même les TERMINATED : une capture réelle puis
+  terminée resterait visible ; une absence totale signe le faux positif.
+- Commit `[skip ci]` : outillage ops sans code applicatif — CI et déploiements
+  inutilement déclenchés évités (workflow_dispatch insensible au skip).
+
 ## 2026-12-02 — N°354 — **FRAMER-MOTION 13.5.1 → 14.14.0 (frontend) : passage de la ligne majeure 14 — absorption de la PR Dependabot #72 à la dernière stable de la gamme, API publique intacte, portes qualité vertes**
 
 ### Le geste (traitement de la PR #72 demandé par l'exploitant)
