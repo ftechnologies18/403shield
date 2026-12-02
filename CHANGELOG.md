@@ -10,6 +10,71 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-02 — N°353 — **AUDIT DE DÉPÔT & MISE À JOUR DES DÉPENDANCES VERS LES DERNIÈRES STABLES : Next.js 16.4.6 (corrige 2 RCE critiques non authentifiées + 1 DoS en production), React 19.3.1, pgx 5.13.0, x/crypto 0.59 — le retour d'audit passe de 36+13 vulnérabilités (dont 3+3 critiques) à 4 résiduelles dev-only côté frontend, 0 côté console tunnels et 0 atteignable côté backend (govulncheck)**
+
+### Le geste (audit de dépôt demandé par l'exploitant)
+- Révision complète des trois modules du monorepo (backend Go, frontend,
+  tunnel-console) : versions installées, mises à jour disponibles dans les
+  ranges semver, vulnérabilités atteignables (govulncheck, bun audit), santé
+  de la production (API Oracle, frontends Vercel, répliques Supabase/Neon).
+- Les stacks sont aux versions stables de référence : **Go 1.27.4** (déjà
+  exigé par `backend/go.mod` — la CI `setup-go` suit le fichier), Next.js
+  **16.4.6** (ligne stable 16.4.x), React **19.3.1**.
+
+### Correctifs de sécurité embarqués (production)
+- **Next.js 16.4.0 → 16.4.6** (frontend ET tunnel-console) : corrige
+  **GHSA-2464-fhr4-w9xw** (RCE non authentifiée dans l'API d'optimisation
+  d'images via fichiers SVG), **GHSA-673q-mjm6-r5xr** (RCE non authentifiée
+  dans les fonctions `use cache` retournant des typed arrays) et
+  **GHSA-p3m5-59mp-jv5r** (DoS App Router via Server Actions) — les deux RCE
+  touchaient les DEUX frontends en production Vercel.
+- **Backend Go** : pgx v5.11.0 → **v5.13.0**, puddle v2.2.2 → v2.2.4,
+  x/crypto v0.58.0 → v0.59.0, x/sync v0.24.0 → v0.25.0, x/text v0.43.0 →
+  v0.44.0 (go get -u + tidy : le go.mod reste minimal). govulncheck : **0
+  vulnérabilité atteignable** (1 advisory dans un module requis non appelé).
+
+### Overrides de dépendances (dev-only, chaîne eslint/babel)
+- Ajout aux `overrides` des deux `package.json` (le mécanisme existait déjà
+  pour l'épinglage typescript-eslint 8.69.0, N°40 — non touché) :
+  `cross-spawn ^7.1.0` (injection de commandes critique GHSA-ghv9-86vm-4v8m),
+  `source-map-js ^1.2.2`, `browserslist ^4.28.7` (crash critique
+  GHSA-73wf-gq98-2v4g), `baseline-browser-mapping ^2.11.0`,
+  `@babel/core ^7.29.1`, `minimatch ^11.0.1` (DoS globparts + escape(),
+  remonte les instances 10.2.6 de typescript-estree), `brace-expansion ^5.1.2`.
+- NB bun 1.3.14 : les sélecteurs `pkg@^range` des overrides npm ne sont PAS
+  appliqués — seuls les overrides globaux par nom fonctionnent ; minimatch 11
+  est validé par lint complet (API de matching stable, les plugins eslint
+  n'utilisent pas l'API v3 retirée).
+
+### Résultat d'audit
+| Module | Avant | Après |
+|---|---|---|
+| backend (govulncheck) | 0 atteignable | 0 atteignable |
+| frontend (bun audit) | 36 (3 critiques, 16 high) | **4** (2 high, 2 moderate — dev-only) |
+| tunnel-console (bun audit) | 13 (3 critiques, 1 high) | **0** |
+- Les 4 résiduelles frontend sont toutes **picomatch@2.3.1** sous
+  micromatch@4.0.8 (elle-même la latest de sa ligne — dette d'écosystème,
+  ReDoS/injection de matching dev-only, jamais embarquée dans les bundles
+  Vercel) ; elles disparaîtront à la prochaine publication micromatch.
+- Mises à jour mineures/patch absorbées au passage : Radix UI (17×),
+  TanStack Query 5.108.4, framer-motion 13.5.1 (ligne 13.x : la major 14 de
+  la PR Dependabot #72 reste en revue — choix de l'exploitant),
+  lucide-react 1.85.0, recharts 3.11.3, react-hook-form 7.92.0, zod 4.6.7,
+  zustand 5.1.0, Playwright 1.65.2, eslint 10.16.0, tailwind 4.3.5.
+- PR Dependabot **#76** (go-minor-patch) et **#77** (npm-minor-patch)
+  absorbées par cette livraison et fermées ; **#72** (framer-motion 14)
+  laissée ouverte.
+
+### Portes de qualité (toutes vertes avant push)
+- Backend : `gofmt -l .` vide · `go vet ./...` · `go test ./...` 13 packages
+  OK · build statique OK · smoke test local (healthcheck `{"ok":true}`).
+- Frontend : `bun run lint` (14 avertissements préexistants, 0 erreur) ·
+  `bun run typecheck` (tsgo) · `next build` 68 pages OK.
+- Tunnel-console : `bun run lint` · `bun run typecheck` · `next build` OK.
+- Aucune modification de schéma ni de données : **aucune migration DB** —
+  les répliques nocturnes suivent sans geste (vérifié : 51 tables
+  synchronisées Supabase/Neon).
+
 ## 2026-11-18 — N°352 — **FACTURE IMPRIMABLE RÉPARÉE : le bouton « Facture » de l'historique de facturation ouvrait un onglet muet « {"error":"Token d'authentification manquant"} » — la facture HTML s'ouvre désormais par LIEN SIGNÉ court terme (10 min), le seul moyen d'authentifier une navigation window.open qui ne peut PAS porter l'en-tête Authorization**
 
 ### Le problème (un bouton Facture cassé depuis sa naissance)
