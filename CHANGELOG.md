@@ -10,6 +10,49 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-02 — N°356 — **FAUSSE VICTOIRE JNB DÉMONTRÉE ET CORRIGÉE : la « capture A1 » du run #244 n'a jamais eu lieu (CreateInstance = 0 au journal d'audit OCI, inventaire vide, HTTP 200 au smoking gun) — bug de garde « sortie vide ≠ 0 » activé par la purge du pont E5, gardes des DEUX chasseurs corrigées, chasse réarmée**
+
+### Le verdict (enquête N°355, hunt-audit run #7 — preuves en main)
+- L'exploitant ne voyait **aucune A1 en console** après la « victoire » du
+  run #244 (02/12 02:19:36, issue #78 + désarmement des deux chasseurs).
+  L'interrogation directe de la tenancy JNB (job `jnb`, lecture seule)
+  confirme : **il n'y a RIEN — et il n'y a jamais rien eu** :
+  - journal d'audit OCI sur 72 h : **CreateInstance : 0** — aucune instance
+    créée par qui que ce soit ; **ListInstances de la garde du run #244 :
+    statut 200** (l'API a répondu normalement) ; seul événement notable :
+    **TerminateInstance du pont E5 (mikcloud-backend-e5-bridge) par Oracle
+    le 01/12 à 08:55:31** ;
+  - inventaire complet : **0 enregistrement d'instance** (même TERMINATED).
+- **Le bug** (reproduit en direct par le rejeu de l'audit : exit 0, sortie
+  VIDE) : sur une tenancy vide, `oci compute instance list --all` renvoie
+  exit 0 avec une sortie vide ; la garde testait `[ "$N" != "0" ]` — **vrai
+  pour une chaîne vide** (aggravé par le fallback `|| echo 1` sur erreur).
+  Bug latent depuis N°268, jamais déclenché tant que la liste contenait au
+  moins le pont E5 ; **la purge de son enregistrement (entre le 01/12 15:55
+  et le 02/12 02:19) a vidé la liste pour la première fois** → fausse
+  victoire, issue mensongère, chasseurs désarmés.
+
+### Le correctif (gardes des DEUX chasseurs + re-contrôle au tir)
+- `hunt-parallel-jnb.yml` et `hunt-a1-jnb.yml` : la victoire (et le
+  « déjà capturée » du re-contrôle au tir) n'est plus déclarée **que sur un
+  décompte numérique confirmé > 0** (`[[ "$N" =~ ^[0-9]+$ ]]`) ; sortie
+  vide ou erreur API = garde **INDÉTERMINÉE** → ni victoire ni tir, sortie
+  verte, re-vérification au passage suivant (le re-contrôle au tir garde
+  l'autorité finale et abandonne proprement s'il est indéterminé). Le
+  comptage micro (N°241) suit la même validation (indéterminé → cible #5
+  écartée ce passage, jamais de fausse « victoire micro »).
+- `hunt-audit.yml` (N°355) : le rejeu et le verdict distinguent désormais
+  explicitement « appel réussi mais liste VIDE » (le comportement qui a
+  fabriqué la fausse victoire) de « appel en échec ».
+- Documentation : `docs/CHASSE-JNB.md` — bloc N°356 en tête (chronologie
+  complète, preuves, correctif, réarmement).
+- Chasseurs **réarmés** après push du correctif (l'état armé était la
+  volonté de l'exploitant — Gestes 1/2 toujours valides, la victoire
+  véritable créera l'issue et désactivera les chasseurs comme prévu).
+  Issue #78 fermée en fausse alerte avec commentaire de preuve.
+- Commit `[skip ci]` : workflows et docs uniquement — aucun code applicatif
+  (CI/déploiements inutilement déclenchés évités).
+
 ## 2026-12-02 — N°355 — **ENQUÊTE JNB « fausse victoire » : extension read-only du workflow hunt-audit — la garde des chasseurs étouffe les erreurs API (« || echo 1 »), la « capture A1 » du run #244 (02/12 02:19) doit être vérifiée par interrogation directe de la tenancy**
 
 ### Le constat (signalement exploitant)

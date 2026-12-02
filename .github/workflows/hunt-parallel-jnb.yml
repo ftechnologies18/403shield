@@ -121,10 +121,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          N="$(oci compute instance list --compartment-id "$TEN" --all \
-            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED' && shape=='VM.Standard.A1.Flex'] | length(@)" --raw-output 2>/dev/null || echo 1)"
+          # N°356 — FAUSSE VICTOIRE du run #244 (02/12 02:19) : l'API Compute
+          # renvoie exit 0 avec sortie VIDE sur une tenancy sans aucun
+          # enregistrement d'instance (preuve N°355 : rejeu à l'identique) —
+          # l'ancienne garde lisait « vide » comme « présent » ([ "$N" != "0" ]
+          # est vrai pour N="" ; aggravé par le fallback « || echo 1 »).
+          # Déclencheur : la purge du dernier enregistrement (pont E5 terminé
+          # par Oracle le 01/12 08:55:31) a vidé la liste pour la première
+          # fois de la chasse. Désormais : victoire UNIQUEMENT sur un
+          # décompte numérique > 0 ; sortie vide/erreur = garde INDÉTERMINÉE
+          # → ni victoire ni tir, sortie verte (re-vérification au passage
+          # suivant ; le re-contrôle au tir reste l'autorité finale).
+          RAW="$(oci compute instance list --compartment-id "$TEN" --all \
+            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED' && shape=='VM.Standard.A1.Flex'] | length(@)" --raw-output 2>/dev/null)" || RAW=""
+          N="$(printf '%s' "$RAW" | tr -d '[:space:]')"
+          if ! [[ "$N" =~ ^[0-9]+$ ]]; then N="?"; fi
+          if [ "$N" = "?" ]; then
+            echo "::notice::[JNB] garde indéterminée (sortie API vide ou en erreur) — ni victoire ni tir ce passage, sortie propre."
+            exit 0
+          fi
           if [ "$N" != "0" ]; then
-            echo "::notice::[JNB] mikcloud-jnb-a1 déjà présente — les DEUX chasseurs JNB se désactivent."
+            echo "::notice::[JNB] mikcloud-jnb-a1 déjà présente (décompte confirmé : $N) — les DEUX chasseurs JNB se désactivent."
             if ! gh issue list --state open --limit 100 --json title -q '.[].title' | grep -qF '[JNB] A1 capturée'; then
               gh issue create --title "[JNB] A1 capturée — usage « autres fins » à définir" --body "Capture détectée par la garde du chasseur PARALLÈLE (N°268). Tenancy JNB « autres fins » — production Marseille invisible et intouchable. Cloud-init inert : usage à décider par l'exploitant. Les deux chasseurs JNB se désactivent ; la boucle E5 s'éteindra d'elle-même."
             fi
@@ -133,7 +150,7 @@ jobs:
             echo "stop=1" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "Pas d'A1 en tenancy JNB — la chasse parallèle continue."
+          echo "Pas d'A1 en tenancy JNB (décompte : $N) — la chasse parallèle continue."
 
       - name: Sonde capacité (gratuite — doctrine N°222)
         id: probe
@@ -171,10 +188,20 @@ jobs:
           # Le chasseur principal (boucle E5 v3 ou cron nocturne) a pu
           # capturer entre notre sonde et maintenant : si une A1 JNB existe
           # déjà, on s'arrête NET — pas de double mikcloud-jnb-a1 possible.
-          N="$(oci compute instance list --compartment-id "$TEN" --all \
-            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED'] | length(@)" --raw-output 2>/dev/null || echo 1)"
+          # N°356 — même validation numérique que la garde : « déjà capturée
+          # » UNIQUEMENT sur décompte confirmé ; indéterminé (sortie vide ou
+          # erreur API) → abandon du tir SANS issue ni désactivation (le
+          # « || echo 1 » historique fabriquait une victoire sur simple
+          # erreur API au moment précis du tir).
+          RAW="$(oci compute instance list --compartment-id "$TEN" --all \
+            --query "data[?\"display-name\"=='mikcloud-jnb-a1' && \"lifecycle-state\"!='TERMINATED'] | length(@)" --raw-output 2>/dev/null)" || RAW=""
+          N="$(printf '%s' "$RAW" | tr -d '[:space:]')"
+          if ! [[ "$N" =~ ^[0-9]+$ ]]; then
+            echo "::notice::Re-contrôle au tir INDÉTERMINÉ (sortie API vide ou en erreur) — abandon du tir, aucun changement d'état."
+            exit 0
+          fi
           if [ "$N" != "0" ]; then
-            echo "::notice::A1 JNB apparue entre la sonde et le tir (autre moteur plus rapide) — abandon propre du tir."
+            echo "::notice::A1 JNB apparue entre la sonde et le tir (autre moteur plus rapide, décompte : $N) — abandon propre du tir."
             if ! gh issue list --state open --limit 100 --json title -q '.[].title' | grep -qF '[JNB] A1 capturée'; then
               gh issue create --title "[JNB] A1 capturée — usage « autres fins » à définir" --body "Capture détectée par le re-contrôle du chasseur PARALLÈLE au moment du tir (N°268). Les deux chasseurs JNB se désactivent ; la boucle E5 s'éteindra d'elle-même."
             fi

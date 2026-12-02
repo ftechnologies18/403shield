@@ -7,6 +7,34 @@
 > (**Ftechci** — ex-`mikcloud-backend` —, autre tenancy) est **invisible et intouchable** par
 > construction (gardes par nom + OCID de tenancy distincts).
 
+> **N°356 (02/12/2026) — LA « VICTOIRE » DU RUN #244 ÉTAIT UNE FAUSSE
+> VICTOIRE, PREUVE À L'APPUI.** L'issue #78 a été ouverte et les DEUX
+> chasseurs désarmés par un bug latent, pas par une capture :
+> - Journal d'audit OCI (72 h, hunt-audit run #7) : **CreateInstance = 0**
+>   — aucune instance n'a jamais été créée ; l'inventaire liste **0
+>   enregistrement** (même TERMINATED) — la console de l'exploitant était
+>   dans le vrai (« rien RAS »).
+> - Smoking gun : le ListInstances de la garde (02/12 02:19:35.761) a
+>   reçu **HTTP 200** — l'API a répondu correctement, et c'est là le piège :
+>   sur une tenancy **vide**, `oci compute instance list --all` renvoie
+>   **exit 0 avec une sortie VIDE**, et la garde testait
+>   `[ "$N" != "0" ]` — **vrai pour une chaîne vide** (aggravé par le
+>   fallback `|| echo 1`). Reproduit à l'identique par le rejeu de
+>   l'audit (N=\"\", exit 0).
+> - Déclencheur : Oracle a **terminé le pont E5 le 01/12 à 08:55:31**
+>   (TerminateInstance au journal d'audit) ; son enregistrement a été
+>   purgé de la liste entre le 01/12 15:55 (run #2808 : liste encore
+>   non vide, garde N=0) et le 02/12 02:19 — **vidant la liste pour la
+>   première fois de la chasse** et activant le bug latent.
+> - **Correctif posé le même jour** : les gardes des DEUX chasseurs (et le
+>   re-contrôle au tir) ne déclarent plus la victoire que sur un
+>   **décompte numérique confirmé > 0** ; sortie vide/erreur API = garde
+>   INDÉTERMINÉE → ni victoire ni tir, sortie verte (re-vérification au
+>   passage suivant). Comptage micro : même validation.
+> - Chasseurs **réarmés** après correctif (état armé = volonté initiale de
+>   l'exploitant, les Gestes 1/2 restent valides). L'issue #78 est fermée
+>   comme fausse alerte (commentaire de preuve).
+
 ## 1. Les deux moteurs
 
 | | Moteur 1 « instance » (pont E5) | Moteur 2 « GitHub » |

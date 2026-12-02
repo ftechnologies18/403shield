@@ -189,6 +189,7 @@ jobs:
           oci compute instance list --compartment-id "$TEN" --all > /tmp/instances-jnb.json 2>/tmp/instances-jnb.err
           RC=$?
           set -e
+          echo "$RC" > /tmp/instances-jnb.rc
           echo "→ exit code de l'appel API Compute : $RC"
           if [ $RC -ne 0 ]; then
             echo "✗ L'APPEL A ÉCHOUÉ — erreur complète :"
@@ -219,6 +220,10 @@ jobs:
           if [ $RC -ne 0 ]; then
             echo "→ ERREUR de l'appel (la garde du #244 l'aurait lue comme N=1) :"
             cat /tmp/guard.err
+          elif [ -z "$N" ]; then
+            echo "→ SORTIE VIDE avec exit 0 — le comportement EXACT qui a fabriqué la fausse victoire du run #244 :"
+            echo "  la garde historique testait [ \"$N\" != \"0\" ] — vrai pour une chaîne vide → « victoire » sur tenancy vide."
+            echo "  (Corrigé en N°356 : victoire uniquement sur décompte numérique confirmé.)"
           elif [ "$N" = "0" ]; then
             echo "→ L'API RÉPOND et dit : AUCUNE A1 active → la victoire du 02/12 était probablement un FAUX POSITIF."
           else
@@ -272,5 +277,12 @@ jobs:
               echo "    JNB ont été désarmés par un artefact — décision de réarmement : à l'exploitant."
             fi
           else
-            echo "✗ Inventaire indisponible (appel Compute en échec ci-dessus) — voir l'erreur exacte."
+            if [ "$(cat /tmp/instances-jnb.rc 2>/dev/null || echo x)" = "0" ]; then
+              echo "✓ APPEL RÉUSSI (exit 0) mais liste VIDE : 0 enregistrement d'instance, même TERMINATED — tenancy VIDE."
+              echo "  → Preuve directe du mécanisme de la fausse victoire du run #244 : sur tenancy"
+              echo "    vide, l'API Compute renvoie exit 0 avec une sortie VIDE, et la garde"
+              echo "    historique lisait cette chaîne vide comme « instance présente » (N°356)."
+            else
+              echo "✗ Inventaire indisponible (appel Compute en échec ci-dessus) — voir l'erreur exacte."
+            fi
           fi
