@@ -32,3 +32,6 @@ frontend/blob-report/
 .e2e-tmp/
 .vercel/
 .patches/
+
+# Worker Rust (N°358)
+worker-rs/target/

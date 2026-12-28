@@ -1327,6 +1327,36 @@ func (p *PG) ensureSchema() error {
                         last_boot_at      TEXT NOT NULL DEFAULT '',
                         updated_at        TEXT NOT NULL DEFAULT ''
                 )`,
+		// N°358 — file de tâches lourdes (worker Rust) : table de jobs
+		// consommée via SELECT ... FOR UPDATE SKIP LOCKED. Hors registre
+		// syncKnownTables (table opérationnelle, jamais chargée dans le
+		// modèle mémoire) — même discipline que health_checkpoint. Payload
+		// en JSONB : RÉFÉRENCES seulement (clés R2, chemins, filtres), jamais
+		// de blob. `not_before` porte le recul progressif des rejeux ;
+		// `locked_at`/`locked_by` alimentent le reaper des jobs bloqués en
+		// processing. Contrat versionné : `version` est refusé par le worker
+		// s'il est inconnu (échec permanent explicite, jamais de boucle).
+		`CREATE TABLE IF NOT EXISTS jobs (
+                        id           UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                        type         TEXT NOT NULL,
+                        version      INTEGER NOT NULL DEFAULT 1,
+                        capability   TEXT NOT NULL,
+                        account_id   TEXT NOT NULL DEFAULT '',
+                        payload      JSONB NOT NULL,
+                        status       TEXT NOT NULL DEFAULT 'pending'
+                                     CHECK (status IN ('pending','processing','done','failed')),
+                        attempts     INTEGER NOT NULL DEFAULT 0,
+                        max_attempts INTEGER NOT NULL DEFAULT 3,
+                        last_error   TEXT NOT NULL DEFAULT '',
+                        result_ref   TEXT NOT NULL DEFAULT '',
+                        created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+                        not_before   TIMESTAMPTZ NOT NULL DEFAULT now(),
+                        started_at   TIMESTAMPTZ,
+                        finished_at  TIMESTAMPTZ,
+                        locked_at    TIMESTAMPTZ,
+                        locked_by    TEXT NOT NULL DEFAULT ''
+                )`,
+		`CREATE INDEX IF NOT EXISTS idx_jobs_status_pending ON jobs (status, not_before, created_at)`,
 		// N°285 — renfort WireGuard par routeur (opt-in) : état du tunnel,
 		// clés publiques et PSK (chiffré au repos, pattern Password P0 #6).
 		// Colonnes idempotentes — aucun geste manuel de synchronisation
@@ -1361,6 +1391,10 @@ func (p *PG) ensureSchema() error {
 	// anon/authenticated Supabase (la ligne ne contient aucun secret,
 	// seulement compteurs et horodatages).
 	stmts = append(stmts, `ALTER TABLE health_checkpoint ENABLE ROW LEVEL SECURITY`)
+	// N°358 — même discipline pour la file de jobs : rien de lisible côté
+	// anon/authenticated Supabase (les références de payload ne doivent pas
+	// fuiter via l'API Data).
+	stmts = append(stmts, `ALTER TABLE jobs ENABLE ROW LEVEL SECURITY`)
 	for _, q := range stmts {
 		if _, err := p.db.Exec(q); err != nil {
 			return fmt.Errorf("création du schéma : %w (requête : %.80s)", err, q)
