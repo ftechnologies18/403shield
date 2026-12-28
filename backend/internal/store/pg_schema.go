@@ -161,6 +161,7 @@ func (p *PG) ensureSchema() error {
                 )`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_router ON sessions (router_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_sessions_user   ON sessions (user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_sessions_account_username ON sessions (account_id, username)`,
 		`CREATE TABLE IF NOT EXISTS activity (
                         id         TEXT PRIMARY KEY,
                         type       TEXT NOT NULL,
@@ -170,6 +171,8 @@ func (p *PG) ensureSchema() error {
                         actor_name TEXT NOT NULL DEFAULT ''
                 )`,
 		`CREATE INDEX IF NOT EXISTS idx_activity_at ON activity (at)`,
+		`CREATE INDEX IF NOT EXISTS idx_activity_account_at ON activity (account_id, at)`,
+		`CREATE INDEX IF NOT EXISTS idx_user_logs_account_action_at ON user_logs (account_id, action, at)`,
 		`CREATE TABLE IF NOT EXISTS sales (
                         id            TEXT PRIMARY KEY,
                         amount        INTEGER NOT NULL,
@@ -197,6 +200,9 @@ func (p *PG) ensureSchema() error {
                 )`,
 		`CREATE INDEX IF NOT EXISTS idx_commands_router  ON commands (router_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_commands_status  ON commands (status)`,
+		// N°358 — index manquants relevés par l'audit de performance :
+		// commands(created_at) pour le tri des files d'attente agent.
+		`CREATE INDEX IF NOT EXISTS idx_commands_created ON commands (created_at)`,
 		`CREATE TABLE IF NOT EXISTS accounts (
                         id         TEXT PRIMARY KEY,
                         name       TEXT NOT NULL,

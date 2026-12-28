@@ -47,9 +47,13 @@ type Job struct {
 //
 // typ       : type de capacité côté worker (ex. "backup.export") ;
 // version   : version du contrat (le worker REFUSE toute version inconnue
-//             par un échec permanent explicite — plus de silent drift) ;
+//
+//	par un échec permanent explicite — plus de silent drift) ;
+//
 // capability: clé du feature flag de bascule (indépendante du type, une
-//             même capacité peut porter plusieurs types) ;
+//
+//	même capacité peut porter plusieurs types) ;
+//
 // accountID : vide = job global (plateforme), sinon périmètre compte.
 func (p *PG) EnqueueJob(ctx context.Context, typ string, version int, capability, accountID string, payload any) (string, error) {
 	raw, err := json.Marshal(payload)

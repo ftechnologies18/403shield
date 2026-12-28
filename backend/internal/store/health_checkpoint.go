@@ -34,6 +34,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"time"
 )
@@ -91,9 +92,31 @@ func (p *PG) loadHealthCheckpoint() *healthCheckpoint {
 // compteurs + contexte de démarrage) dans la ligne unique. BEST-EFFORT :
 // un échec est journalisé (borné 1/h) mais ne remonte JAMAIS à la synchro —
 // le prochain résultat de synchro retentera.
+// healthCpMinInterval — rafraîchissement minimal du point de contrôle en
+// régime établi (les transitions d'état restent immédiates).
+const healthCpMinInterval = 5 * time.Minute
+
+// healthCheckpointDue — N°358 — décision de throttle (pure, testable) :
+// on persiste immédiatement toute TRANSITION (succès↔échec, chaîne
+// d'échecs, nouvelle erreur, redémarrage) et seulement toutes les
+// healthCpMinInterval sinon (les compteurs cumulatifs traînent d'au plus
+// 5 min en base — la carte Santé reste juste sur ce qui compte).
+func (p *PG) healthCheckpointDue(snap *SyncStatsSnapshot, now time.Time) bool {
+	sig := fmt.Sprintf("%d|%d|%d|%s|%s|%d",
+		snap.Successes, snap.Failures, snap.ConsecutiveFails,
+		snap.LastError, snap.LastErrorAt, p.healthBootCount)
+	if sig != p.healthCpSig {
+		return true
+	}
+	return now.Sub(p.healthCpLastWrite) >= healthCpMinInterval
+}
+
 func (p *PG) writeHealthCheckpoint() {
 	snap := p.stats.snapshot()
 	now := time.Now().UTC()
+	if !p.healthCheckpointDue(snap, now) {
+		return // rien de neuf : pas d'aller-retour base
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), healthCpTimeout)
 	defer cancel()
 	_, err := p.db.ExecContext(ctx, `INSERT INTO health_checkpoint
@@ -128,6 +151,10 @@ func (p *PG) writeHealthCheckpoint() {
 		return
 	}
 	p.healthCheckpointAt.Store(now.Unix())
+	p.healthCpSig = fmt.Sprintf("%d|%d|%d|%s|%s|%d",
+		snap.Successes, snap.Failures, snap.ConsecutiveFails,
+		snap.LastError, snap.LastErrorAt, p.healthBootCount)
+	p.healthCpLastWrite = now
 }
 
 // adoptHealthCheckpoint — N°181 — appelé UNE fois par process au moment où la

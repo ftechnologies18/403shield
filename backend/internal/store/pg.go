@@ -57,6 +57,12 @@ type PG struct {
 	healthRestored     bool
 	healthCheckpointAt atomic.Int64
 	healthCpErrLog     time.Time // dernier journal d'échec d'écriture (borné 1/h)
+	// N°358 — throttle du point de contrôle santé : signature du dernier
+	// état persisté + moment du dernier upsert réussi. En régime établi
+	// (succès sur succès), l'upsert ne repart que toutes les 5 min au lieu
+	// d'après CHAQUE synchro (~40 allers-retours PG/min au repos avant).
+	healthCpSig       string
+	healthCpLastWrite time.Time
 
 	// lastWrite — horodatage (unix, atomic) du dernier contact CONFIRMÉ avec
 	// Neon (ping d'ouverture, Load, Sync, ping du keep-alive). Base de la
