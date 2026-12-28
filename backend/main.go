@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"mikcloud/hotspot-api/internal/secretbox"
 	"mikcloud/hotspot-api/internal/store"
 	"mikcloud/hotspot-api/internal/telemetry"
+	"mikcloud/hotspot-api/internal/worker"
 )
 
 // defaultPort — port d'écoute par défaut (overridable via PORT, ex. Render).
@@ -187,6 +189,17 @@ func main() {
 	// ou PUBLIC_BASE_URL + secret d'env). Best-effort : un échec réseau au
 	// boot est journalisé, le handler pair-code retente getMe à la demande.
 	go engine.BootstrapTelegramPlatform()
+
+	// N°358 — planificateur de sauvegarde via le worker Rust (file jobs).
+	// Flag WORKER_CAP_BACKUP=on pour activer ; OFF (défaut) = aucun effet,
+	// le repli historique (workflow GitHub backup.yml) reste seul en
+	// service — retour arrière immédiat par flag, jamais de suppression
+	// du repli avant une période stable en production.
+	if worker.CapabilityEnabled("backup") {
+		go worker.RunBackupSchedulerForever(context.Background(), st)
+	} else {
+		log.Printf("N°358 — sauvegarde via worker Rust désactivée (WORKER_CAP_BACKUP=on pour activer) — repli actif : workflow GitHub backup.yml")
+	}
 
 	handler := logRequests(securityHeaders(corsMiddleware(limitBody(authRateLimit(engine.Handler())))))
 	// Sécurité P1 #12 — timeouts HTTP complets. ReadHeaderTimeout seul laissait

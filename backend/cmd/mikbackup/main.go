@@ -46,6 +46,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -76,6 +77,8 @@ func main() {
 		exportCmd(os.Args[2:])
 	case "restore-check":
 		restoreCheckCmd(os.Args[2:])
+	case "compare":
+		compareCmd(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -384,4 +387,88 @@ func sortedTables(m map[string]backupTable) []string {
 func fatal(f string, args ...any) {
 	fmt.Fprintf(os.Stderr, "mikbackup : "+f+"\n", args...)
 	os.Exit(1)
+}
+
+// ---------------------------------------------------------------------------
+// compare — N°358 (transition double-chemin ancien/nouveau backup)
+// ---------------------------------------------------------------------------
+
+// compareCmd — déchiffre deux sauvegardes et compare table par table, ligne
+// par ligne, en ignorant generated_at. Sert à valider la bascule vers le
+// worker Rust : l'ancien chemin (workflow Actions) et le nouveau tournent
+// en parallèle, leurs archives doivent être identiques.
+func compareCmd(args []string) {
+	fs := flag.NewFlagSet("compare", flag.ExitOnError)
+	a := fs.String("a", "", "première sauvegarde chiffrée")
+	b := fs.String("b", "", "seconde sauvegarde chiffrée")
+	key := fs.String("key", "", "clé de chiffrement (64 hex = 32 octets)")
+	_ = fs.Parse(args)
+	if *a == "" || *b == "" || *key == "" {
+		fs.Usage()
+		os.Exit(2)
+	}
+	bkA, err := readEncrypted(*a, *key)
+	if err != nil {
+		fatal("lecture %s : %v", *a, err)
+	}
+	bkB, err := readEncrypted(*b, *key)
+	if err != nil {
+		fatal("lecture %s : %v", *b, err)
+	}
+	diff, lines := compareBackups(bkA, bkB)
+	for _, l := range lines {
+		fmt.Println(l)
+	}
+	if diff > 0 {
+		fmt.Printf("DIFFÉRENCES : %d table(s)\n", diff)
+		os.Exit(1)
+	}
+	fmt.Println("IDENTIQUES : toutes les tables correspondent (hors generated_at).")
+}
+
+// compareBackups — comparaison table par table, ligne par ligne, en
+// ignorant generated_at. Renvoie le nombre de tables différentes et les
+// lignes de rapport (testable sans sortie standard).
+func compareBackups(bkA, bkB *backupFile) (int, []string) {
+	names := map[string]bool{}
+	for n := range bkA.Tables {
+		names[n] = true
+	}
+	for n := range bkB.Tables {
+		names[n] = true
+	}
+	sorted := make([]string, 0, len(names))
+	for n := range names {
+		sorted = append(sorted, n)
+	}
+	sort.Strings(sorted)
+	diff := 0
+	lines := make([]string, 0, len(sorted))
+	for _, n := range sorted {
+		ta, tb := bkA.Tables[n], bkB.Tables[n]
+		if ta.Rows == nil || tb.Rows == nil {
+			lines = append(lines, fmt.Sprintf("  %-22s %s", n, "PRESENT D'UN SEUL CÔTÉ"))
+			diff++
+			continue
+		}
+		if len(ta.Rows) != len(tb.Rows) {
+			lines = append(lines, fmt.Sprintf("  %-22s %d vs %d lignes", n, len(ta.Rows), len(tb.Rows)))
+			diff++
+			continue
+		}
+		same := true
+		for i := range ta.Rows {
+			if ta.Rows[i] != tb.Rows[i] {
+				same = false
+				break
+			}
+		}
+		if !same {
+			lines = append(lines, fmt.Sprintf("  %-22s contenu différent (%d lignes)", n, len(ta.Rows)))
+			diff++
+		} else {
+			lines = append(lines, fmt.Sprintf("  %-22s %d lignes ✓", n, len(ta.Rows)))
+		}
+	}
+	return diff, lines
 }

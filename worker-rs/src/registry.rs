@@ -34,7 +34,7 @@ pub async fn dispatch(job: &ClaimedJob) -> Result<CapabilityResult, JobError> {
     match job.r#type.as_str() {
         contract::BACKUP_EXPORT => {
             let payload = contract::parse_backup_export(&job.payload)?;
-            crate::backup::run(&payload)
+            crate::backup::run(&payload).await
         }
         // Capacités v2+ (threatfeed.parse, csv.export) : refus explicite
         // tant que le module n'est pas enregistré — jamais un rejeu fantôme.

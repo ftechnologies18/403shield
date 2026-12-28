@@ -7,7 +7,6 @@
 //! d'une version de worker ne peut donc pas noyer la file.
 
 use serde_json::Value;
-use std::fmt;
 
 /// Types de capacités (contrat partagé — backend/internal/store/pg_jobs.go).
 pub const BACKUP_EXPORT: &str = "backup.export";
