@@ -12,6 +12,7 @@ mod contract;
 mod db;
 mod dnsfeeds;
 mod registry;
+mod vpnreconcile;
 
 use std::time::Duration;
 

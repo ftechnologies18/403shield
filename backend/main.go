@@ -167,6 +167,15 @@ func main() {
 		go engine.RunDnsThreatsSweepForever()
 		go engine.RunDnsCategoriesSweepForever() // N°359 — catégories adulte/jeux d'argent vivantes
 	}
+	// N°370 — OBSERVATION du tunnel WireGuard par le worker Rust (capacité
+	// vpn.reconcile) : la photo des peers réels du wg0 vit dans
+	// `vpn_vm_state`, relue par les statistiques publiques (transparence
+	// vérifiable) et le diagnostic de dérive. OFF (défaut) = observation
+	// cloud seule, aucun effet de bord (bascule par flag, doctrine N°358).
+	if worker.CapabilityEnabled("vpn_reconcile") {
+		go worker.RunVpnReconcileSchedulerForever(context.Background(), st)
+		log.Printf("N°370 — observation du tunnel WireGuard via worker Rust (WORKER_CAP_VPN_RECONCILE=on)")
+	}
 	// N°347 — balayage horaire du canal B2C de l'abonnement DNS « TOURACO »
 	// (vitrine /dns — miroir strict du balayage VPN N°301, SANS le
 	// réseau) : termes des commandes provisionnées (le droit cesse, les
@@ -197,6 +206,14 @@ func main() {
 	// jamais sans ce coup de pouce ; idempotent, application au check-in
 	// ≤ 45 s, blip < 25 s, le socle agent reste hors de ce chemin).
 	go engine.RunWgSetupHealOnce()
+	// N°370 — cicatrisation du tunnel au BOOT : chaque peer actif du
+	// registre cloud absent du wg0 (VM recréée / migrée) est réembarqué par
+	// son matériel stocké — conf client pour les peers vendus et les
+	// invités (clés clients préservées), livret public pour les routeurs
+	// (wg_setup re-filé avec l'endpoint et la clé serveur à jour). Le
+	// balayage horaire publicvpn_sweep reprend la main ensuite (convergence
+	// < 1 h même sans reboot).
+	go engine.RunVpnPeerHealBoot()
 	// N°150 — bootstrap Telegram plateforme : getMe (cache du @username
 	// pour le lien magique) + setWebhook (URL publique RENDER_EXTERNAL_URL
 	// ou PUBLIC_BASE_URL + secret d'env). Best-effort : un échec réseau au

@@ -10,6 +10,10 @@
 //  3. RETRY : chaque commande « paid » non provisionnée (échec transitoire
 //     wg-mini, pool épuisé au moment du paiement…) est REJOUÉE — la
 //     promesse « provisioning auto » ne se perd jamais.
+//  4. CICATRISATION (N°370) : chaque peer ACTIF du registre absent du wg0
+//     est RÉEMBARQUÉ par son matériel stocké (conf client / livret routeur)
+//     — la migration d'une VM ne laisse plus JAMAIS un client déconnecté
+//     plus d'une heure (cf. wgpeer_heal.go).
 //
 // Patron des balayages existants (retention.go N°64, chat_sweep.go N°129,
 // announcement_sweep.go N°165) : goroutine lancée par main.go, rattrapage
@@ -113,6 +117,19 @@ func (a *API) RunPublicVpnSweep() {
 		if _, err := a.provisionPublicVpnOrder(orderID); err != nil {
 			log.Printf("vpn B2C : retry provisioning %s : %v", orderID, err)
 		}
+	}
+
+	// ---- 4. Cicatrisation (N°370) : cloud actif ↔ wg0 réel, réembarquement
+	// automatique des absents. wgMiniConfigured est vérifié dedans ; une
+	// erreur d'infrastructure (wg-mini down) est journalisée — le passage
+	// suivant retente (une VM recréée converge en moins d'une heure, le
+	// BOOT la referme déjà — RunVpnPeerHealBoot).
+	healed, unhealed, herr := a.RunVpnPeerHealOnce()
+	switch {
+	case herr != nil:
+		log.Printf("vpn B2C : cicatrisation non applicable : %v", herr)
+	case healed > 0 || unhealed > 0:
+		log.Printf("vpn B2C : cicatrisation — %d peer(s) réembarqué(s), %d irrécupérable(s)", healed, unhealed)
 	}
 }
 

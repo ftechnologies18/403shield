@@ -1,5 +1,35 @@
 # CHANGELOG — 403Shield
 
+## 2026-12-31 — N°370 — **CICATRISATION DU TUNNEL : le VPN WireGuard se répare SEUL après une migration de VM — les 6 peers vendus + 5 routeurs déconnectés depuis le passage à l'E2.Micro sont réembarqués par leur matériel stocké (clés clients PRÉSERVÉES), et le worker Rust observe désormais le tunnel (vpn.reconcile)**
+
+### Le constat (état réel du 30/12 au soir)
+- wg0 + wg-mini v6 avaient été repoussés sur la nouvelle VM (N°367), mais le wg0 était RESTÉ VIDE : **6 peers VPN actifs côté registre, 0 côté VM** + 5 tunnels routeurs actifs — tous les clients déconnectés, confs cloud périmées (endpoint Marseille + ancienne clé serveur).
+- Le worker Rust ne connaissait que `backup.export` + `dns.feeds` : le tunnel WireGuard échappait à la discipline « tâches lourdes = le worker ».
+
+### v7 wg-mini + wg-peer.sh (les gestes manquants)
+- `import <nom> [host ports]` : réembarquement d'un peer client DEPUIS SA CONF STOCKÉE (boucle locale signée, conf sur STDIN — jamais un argv) — la clé privée est redérivée côté VM (`wg pubkey`), JAMAIS régénérée ; livrable réécrit NORMALISÉ (endpoint + clé publique serveur COURANTS) ; invité = sidecar `.guest` + pin-holes reconstruits (fail-closed maintenu) ; segments 10.8.1/2/3 posés si absents.
+- `import-router <nom> <pub> <psk> <ip>` : réembarquement d'un routeur par le matériel public du cloud (la clé privée vit SUR le routeur), livret régénéré — le backend met `WgServerPub`/`WgEndpoint` à jour puis RE-FILE `wg_setup` (le routeur reçoit l'endpoint et la clé serveur à jour au check-in suivant, ≤ 45 s).
+- `status` : état serveur (endpoint, peers, empreinte SHA256 12 hex de la clé publique) — matière des statistiques publiques.
+- `reip <ip|hôte>` : l'endpoint peut désormais être un NOM D'HÔTE — un endpoint DNS survit aux migrations (le prochain changement d'IP ne touche que le DNS, plus aucune conf cliente).
+
+### Backend Go — la cicatrisation automatique
+- `wgpeer_heal.go` : réconciliation cloud → wg0 au BOOT et à CHAQUE balayage horaire publicvpn_sweep — chaque peer ACTIF absent du wg0 est réembarqué (peer/conf stockée, invité/host+ports, routeur/pub+psk+ip + re-file wg_setup) ; un peer actif SANS conf stockée est compté IRRÉCUPÉRABLE (jamais masqué) ; les ORPHELINS VM sont rapportés, JAMAIS supprimés automatiquement.
+- PREUVE PAR LA CONF : la conf répondue doit porter la MÊME clé privée et la MÊME ligne AllowedIPs que l'envoyée — un réembarquement qui régénère ou élargit le périmètre est REFUSÉ (tests dédiés, y compris la conf « infidèle »).
+- `wgMiniStatus`/`wgMiniImport`/`wgMiniImportRouter`/`wgMiniImportGuest` (wgmini.go) + finders cloud par nom (`FindVpnPeerByName`, `FindVpnGuestByName`, `FindRouterByWgPeerName`).
+
+### Worker Rust — capacité `vpn.reconcile` v1
+- wg-mini `/v1/status` + `/v1/list` (HMAC, boucle locale, secret dans l'ENV du worker — jamais dans la file) → PHOTO dans `vpn_vm_state` (les peers disparus sont RETIRÉS — jamais de trace fantôme) ; 401 → PERMANENT (secret désaligné), 404 /v1/status → PERMANENT (wg-mini v6 : consigne ops-wg-mini-install).
+- Planificateur Go `WORKER_CAP_VPN_RECONCILE=on` (tick 60 s, intervalle `WORKER_VPN_RECONCILE_MINUTES` défaut 15 min, anti-empilement, premier enfilage immédiat au boot).
+
+### Transparence publique (miroir DNS N°369)
+- `GET /api/public/vpn/stats` (anonyme, limité) : endpoint servi, peers RÉELS du wg0, handshakes 1 h/24 h, dérive cloud ↔ VM, empreinte serveur — « live=false » si wg-mini est muet (jamais un mensonge par défaut).
+- Vitrine `/vpn` : bloc « Le tunnel, en direct » (`vpn-live-stats.tsx`, slot underHero — miroir du bloc DNS) : accès actifs, tunnels vivants (24 h), réseaux supervisés, peers vérifiés à l'instant + la promesse cicatrisation.
+
+### Production (fin de journée du 30/12)
+- `dns.feeds` CONFIRMÉ en prod par le worker Rust : threats=1640, adult=76461, gambling=7090 (0 flux en échec) — le bouclier DNS Touraco vit entièrement dans le worker.
+
+Tests : Go 13 paquets verts (6 tests heal dédiés), Rust 33 verts (contrat v1, HMAC schéma Go, parseurs), bash v7 validé fonctionnellement (import fulltunnel/invité/routeur, refus double-import/pin-hole manquant, status, reip hôte).
+
 Historique des évolutions notables du projet. Format inspiré de
 [Keep a Changelog](https://keepachangelog.com/) ; les versions correspondent
 aux dates de livraison — le déploiement est continu : chaque push `main` passe

@@ -255,3 +255,18 @@ func VpnPeerSlotsUsed(db *DB) int {
 	}
 	return used
 }
+
+// FindVpnPeerByName — retrouve un peer par son nom VM exact (N°370,
+// cicatrisation : le nom est la clé de réconciliation cloud ↔ wg0 — unicité
+// GLOBALE garantie par VpnPeerNameTaken à la création).
+func FindVpnPeerByName(db *DB, name string) *VpnPeer {
+	if name == "" {
+		return nil
+	}
+	for i := range db.VpnPeers {
+		if db.VpnPeers[i].Name == name {
+			return &db.VpnPeers[i]
+		}
+	}
+	return nil
+}

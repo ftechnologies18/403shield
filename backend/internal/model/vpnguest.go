@@ -222,3 +222,18 @@ func VpnGuestEffectiveState(g *VpnGuest, nowISO string) string {
 	}
 	return VpnGuestStateError
 }
+
+// FindVpnGuestByName — retrouve un invité par son nom VM exact (N°370,
+// cicatrisation — même namespace vpn-* que les peers vendus, unicité
+// globale couverte par VpnPeerNameTaken).
+func FindVpnGuestByName(db *DB, name string) *VpnGuest {
+	if name == "" {
+		return nil
+	}
+	for i := range db.VpnGuests {
+		if db.VpnGuests[i].Name == name {
+			return &db.VpnGuests[i]
+		}
+	}
+	return nil
+}

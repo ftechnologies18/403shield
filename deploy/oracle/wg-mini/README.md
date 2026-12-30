@@ -1,4 +1,4 @@
-# wg-mini — passerelle locale WireGuard de MikCloud (N°291 v2 : N°307, v3 : N°312, v4 : N°313, v5 : N°315)
+# wg-mini — passerelle locale WireGuard de MikCloud (N°291 v2 : N°307, v3 : N°312, v4 : N°313, v5 : N°315, v6 : N°342, v7 : N°370)
 
 Le backend MikCloud tourne dans un conteneur distroless : il ne peut ni
 `sudo` ni toucher `/etc/wireguard`. **wg-mini** est une unité systemd ROOT
@@ -18,6 +18,9 @@ technique à saisir par le gérant).
 | `POST /v1/lan-extend {"name":"vpn-…","lan":"192.168.88.0/24"}` | **v5 (N°315)** : étend la CONF CLIENTE d'un peer remote (`AllowedIPs = 10.8.0.0/24, 10.8.2.0/24, <lan>`) et renvoie la conf FRAÎCHE intégrale (le backend remplace sa copie chiffrée) | `lan-extend <nom> <cidr>` |
 | `GET /v1/conf?name=vpn-…` | relit une conf (re-livraison) | — (cat 600 root) |
 | `GET /v1/list` | réconciliation cloud ↔ VM (check D4) | `list` |
+| `POST /v1/import {"name":"vpn-…","conf":"…","guestHost":"","guestPorts":""}` | **v7 (N°370)** : RÉEMBARQUE un peer client depuis sa conf stockée (cicatrisation après migration de VM — clés clients PRÉSERVÉES, conf répondue normalisée : endpoint + clé serveur courants ; preuve par la conf côté backend) ; `guestHost`+`guestPorts` reconstruisent le pin-hole invité | `import <nom> [host ports]` (conf sur STDIN) |
+| `POST /v1/import-router {"name":"r-…","pub":"…=","psk":"…=","ip":"10.8.0.N"}` | **v7 (N°370)** : RÉEMBARQUE un peer ROUTEUR depuis le matériel public du cloud (la clé privée du routeur vit SUR le routeur) — livret régénéré (endpoint/clé serveur courants) | `import-router <nom> <pub> <psk> <ip>` |
+| `GET /v1/status` | **v7 (N°370)** : état SERVEUR (endpoint servi, peers embarqués, empreinte SHA256 12 hex de la clé publique) — matière des statistiques publiques anonymes | `status` |
 | `GET /v1/ping` | santé (dot console, version) | — |
 
 Tout est signé **HMAC-SHA256** (`X-WGMini-Timestamp` + `X-WGMini-Signature`

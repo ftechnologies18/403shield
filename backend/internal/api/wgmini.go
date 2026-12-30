@@ -392,6 +392,215 @@ var wgMiniPingFn = wgMiniPing
 // wgMiniListFn — indirection pour les tests.
 var wgMiniListFn = wgMiniList
 
+// wgMiniStatusInfo — N°370 — l'état SERVEUR du tunnel (wg-peer.sh status) :
+// l'endpoint servi dans les confs, le nombre de peers embarqués et
+// l'empreinte de la clé publique serveur. Statistiques publiques et
+// diagnostics ; AUCUN secret dans la réponse (empreinte 12 hex, jamais la
+// clé).
+type wgMiniStatusInfo struct {
+	Endpoint    string
+	Peers       int
+	ServerPubFp string
+	Version     string
+}
+
+// wgMiniStatus — GET /v1/status (v7 — une VM v6 répond 404 : consigne
+// exploitant explicite, même discipline que les routes v4/v5/v6).
+func wgMiniStatus() (wgMiniStatusInfo, error) {
+	raw, err := wgMiniCallFn(http.MethodGet, "/v1/status", nil)
+	if err != nil {
+		if strings.Contains(err.Error(), "404") {
+			return wgMiniStatusInfo{}, errors.New("wg-mini v6 détecté sur la VM — /v1/status exige la v7 : lancez le workflow ops-wg-mini-install (repose v7 + RESTART, ~2 min — cf. deploy/oracle/wg-mini/README.md)")
+		}
+		return wgMiniStatusInfo{}, err
+	}
+	var env struct {
+		Endpoint    string `json:"endpoint"`
+		Peers       int    `json:"peers"`
+		ServerPubFp string `json:"serverPubFp"`
+		Version     string `json:"version"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return wgMiniStatusInfo{}, fmt.Errorf("wg-mini : réponse status illisible : %w", err)
+	}
+	return wgMiniStatusInfo{Endpoint: env.Endpoint, Peers: env.Peers, ServerPubFp: env.ServerPubFp, Version: env.Version}, nil
+}
+
+// confPrivateKey — la ligne PrivateKey d'une conf client (référence à la
+// preuve d'import : la clé RÉPONDUE doit être la clé ENVOYÉE — le
+// réembarquement préserve les clés clients, jamais une régénération).
+func confPrivateKey(conf string) string {
+	for _, line := range strings.Split(conf, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "PrivateKey = ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "PrivateKey = "))
+		}
+	}
+	return ""
+}
+
+// confAllowedIPs — la ligne AllowedIPs COMPLÈTE d'une conf client (preuve
+// d'import : le périmètre RÉPONDU doit être IDENTIQUE à l'envoyé — un item
+// ajouté (élargissement) comme retiré (rétrécissement) est un refus ; la
+// preuve par le premier item seul laisserait passer « 0.0.0.0/0, ::/0 » →
+// « 0.0.0.0/0, ::/0, <LAN d'un autre> »).
+func confAllowedIPs(conf string) string {
+	for _, line := range strings.Split(conf, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "AllowedIPs = ") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "AllowedIPs = "))
+		}
+	}
+	return ""
+}
+
+// confFirstAllowed — le premier item AllowedIPs d'une conf client (preuve
+// INVITÉ : l'hôte /32 EXACTement en tête — même discipline que guest-add).
+func confFirstAllowed(conf string) string {
+	v := confAllowedIPs(conf)
+	if i := strings.Index(v, ","); i > 0 {
+		v = strings.TrimSpace(v[:i])
+	}
+	return v
+}
+
+// wgMiniImport — N°370 — POST /v1/import : RÉEMBARQUE un peer client EXISTANT
+// depuis sa conf stockée (migration de VM — les clés clients sont
+// PRÉSERVÉES : la clé privée arrive sur la boucle locale signée HMAC, même
+// frontière de confiance que add qui la fait sortir au provisionnement).
+// PREUVE PAR LA CONF (discipline v3/v4/lan-extend) : la conf RÉPONDUE doit
+// (1) porter la MÊME PrivateKey que celle envoyée, (2) un Endpoint
+// présent, (3) le MÊME premier item AllowedIPs — le périmètre du produit
+// n'est jamais élargi par un réembarquement.
+func wgMiniImport(name, conf string) (string, string, error) {
+	if !model.ValidVpnPeerName(name) {
+		return "", "", fmt.Errorf("nom de peer invalide : %q", name)
+	}
+	want := confPrivateKey(conf)
+	if want == "" {
+		return "", "", errors.New("conf stockée sans PrivateKey — réembarquement impossible (le peer doit être recréé)")
+	}
+	raw, err := wgMiniCallFn(http.MethodPost, "/v1/import", map[string]string{"name": name, "conf": conf})
+	if err != nil {
+		if strings.Contains(err.Error(), "404") {
+			return "", "", errors.New("wg-mini v6 détecté sur la VM — l'import exige wg-peer.sh/wg-mini v7 : lancez le workflow ops-wg-mini-install (repose v7 + RESTART, ~2 min — cf. deploy/oracle/wg-mini/README.md)")
+		}
+		return "", "", err
+	}
+	var env struct {
+		Conf string `json:"conf"`
+		IP   string `json:"ip"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return "", "", fmt.Errorf("wg-mini : réponse import illisible : %w", err)
+	}
+	if strings.TrimSpace(env.Conf) == "" {
+		return "", "", errors.New("wg-mini : conf vide après import — vérifiez wg-peer.sh sur la VM")
+	}
+	if got := confPrivateKey(env.Conf); got != want {
+		return "", "", errors.New("wg-mini : conf répondue avec une AUTRE clé privée — import refusé (réembarquement = clés clients préservées, jamais une régénération)")
+	}
+	if !strings.Contains(env.Conf, "Endpoint = ") || strings.Contains(env.Conf, "Endpoint = :51820") {
+		return "", "", errors.New("wg-mini : conf répondue sans endpoint — posez wg-peer.sh reip <ip-public> sur la VM")
+	}
+	if first := confAllowedIPs(conf); first != "" && confAllowedIPs(env.Conf) != first {
+		return "", "", fmt.Errorf("wg-mini : périmètre modifié par l'import (%q → %q) — refusé", first, confAllowedIPs(env.Conf))
+	}
+	return env.Conf, env.IP, nil
+}
+
+// wgMiniImportGuest — N°370 — POST /v1/import avec les champs INVITÉ :
+// réembarque un peer invité depuis sa conf stockée ET reconstruit le
+// pin-hole (sidecar .guest + chaîne mikcloud-guests — la mémoire des
+// pin-holes vit côté VM, elle a péri avec l'ancienne VM). PREUVE : la conf
+// répondue porte le MÊME PrivateKey ET l'hôte en premier AllowedIPs
+// (identique à l'entrée — un périmètre élargi est REFUSÉ).
+func wgMiniImportGuest(name, conf, host, ports string) (string, string, error) {
+	if !model.ValidVpnPeerName(name) {
+		return "", "", fmt.Errorf("nom de peer invalide : %q", name)
+	}
+	if !model.ValidGuestHostIP(host) {
+		return "", "", fmt.Errorf("IP hôte invalide : %q", host)
+	}
+	if !model.ValidGuestPorts(ports) {
+		return "", "", fmt.Errorf("ports invalides : %q", ports)
+	}
+	want := confPrivateKey(conf)
+	if want == "" {
+		return "", "", errors.New("conf stockée sans PrivateKey — réembarquement impossible")
+	}
+	raw, err := wgMiniCallFn(http.MethodPost, "/v1/import", map[string]string{
+		"name": name, "conf": conf, "guestHost": host, "guestPorts": ports,
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "404") {
+			return "", "", errors.New("wg-mini v6 détecté sur la VM — l'import exige wg-peer.sh/wg-mini v7 : lancez le workflow ops-wg-mini-install (repose v7 + RESTART, ~2 min — cf. deploy/oracle/wg-mini/README.md)")
+		}
+		return "", "", err
+	}
+	var env struct {
+		Conf string `json:"conf"`
+		IP   string `json:"ip"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return "", "", fmt.Errorf("wg-mini : réponse import (invité) illisible : %w", err)
+	}
+	if strings.TrimSpace(env.Conf) == "" {
+		return "", "", errors.New("wg-mini : conf invité vide après import — vérifiez wg-peer.sh sur la VM")
+	}
+	if got := confPrivateKey(env.Conf); got != want {
+		return "", "", errors.New("wg-mini : conf répondue avec une AUTRE clé privée — import refusé")
+	}
+	if wantAllowed := host + "/32"; confFirstAllowed(env.Conf) != wantAllowed {
+		return "", "", fmt.Errorf("wg-mini : conf invité non conforme après import (AllowedIPs = %q, attendu %q)", confFirstAllowed(env.Conf), wantAllowed)
+	}
+	return env.Conf, env.IP, nil
+}
+
+// wgMiniImportRouter — N°370 — POST /v1/import-router : RÉEMBARQUE un peer
+// ROUTEUR depuis le matériel public du cloud (WgPub — la clé privée vit
+// SUR le routeur et n'a jamais quitté l'appareil — + WgPSK + WgIPv4). Le
+// livret répondu doit porter l'adresse demandée (preuve par le livret,
+// discipline add-router N°307).
+func wgMiniImportRouter(name, pub, psk, ip string) (wgMiniRouterLivret, error) {
+	if !agent.ValidWgPeerName(name) {
+		return wgMiniRouterLivret{}, fmt.Errorf("nom de peer routeur invalide : %q", name)
+	}
+	raw, err := wgMiniCallFn(http.MethodPost, "/v1/import-router", map[string]string{"name": name, "pub": pub, "psk": psk, "ip": ip})
+	if err != nil {
+		if strings.Contains(err.Error(), "404") {
+			return wgMiniRouterLivret{}, errors.New("wg-mini v6 détecté sur la VM — l'import routeur exige wg-peer.sh/wg-mini v7 : lancez le workflow ops-wg-mini-install (repose v7 + RESTART, ~2 min — cf. deploy/oracle/wg-mini/README.md)")
+		}
+		return wgMiniRouterLivret{}, err
+	}
+	var env struct {
+		Address   string `json:"address"`
+		ServerPub string `json:"serverPub"`
+		PSK       string `json:"psk"`
+		Endpoint  string `json:"endpoint"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return wgMiniRouterLivret{}, fmt.Errorf("wg-mini : réponse import-router illisible : %w", err)
+	}
+	if env.Address == "" || env.ServerPub == "" || env.PSK == "" || env.Endpoint == "" {
+		return wgMiniRouterLivret{}, errors.New("wg-mini : livret routeur incomplet après import — vérifiez wg-peer.sh sur la VM")
+	}
+	if env.Address != ip {
+		return wgMiniRouterLivret{}, fmt.Errorf("wg-mini : livret répond avec l'adresse %q (attendu %q) — vérifiez wg-peer.sh sur la VM", env.Address, ip)
+	}
+	return wgMiniRouterLivret{Address: env.Address, ServerPub: env.ServerPub, PSK: env.PSK, Endpoint: env.Endpoint}, nil
+}
+
+// wgMiniStatusFn / wgMiniImportFn / wgMiniImportRouterFn /
+// wgMiniImportGuestFn — indirections pour les tests (même discipline que le
+// bloc historique).
+var (
+	wgMiniStatusFn       = wgMiniStatus
+	wgMiniImportFn       = wgMiniImport
+	wgMiniImportRouterFn = wgMiniImportRouter
+	wgMiniImportGuestFn  = wgMiniImportGuest
+)
+
 // wgMiniAddFn / wgMiniRemoveFn / wgMiniConfFn / wgMiniAddRouterFn /
 // wgMiniSetLanFn / wgMiniLanExtendFn / wgMiniGuestAddFn — indirections pour
 // les tests.

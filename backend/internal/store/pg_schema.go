@@ -996,6 +996,22 @@ func (p *PG) ensureSchema() error {
                         domain_count INTEGER NOT NULL DEFAULT 0,
                         updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
                 )`,
+		// N°370 — état OBSERVÉ du tunnel WireGuard par le worker Rust
+		// (capacité vpn.reconcile) : photo des peers réels du wg0 (wg-mini
+		// /v1/list) — le canal de retour worker → backend pour les statistiques
+		// publiques et la détection de dérive (cloud actif ↔ VM absent =
+		// cicatrisation). DDL idempotent aligné mot pour mot sur
+		// worker-rs/src/vpnreconcile.rs. AUCUN secret : nom, famille,
+		// adresse tunnel, instant de handshake et compteurs — du public.
+		`CREATE TABLE IF NOT EXISTS vpn_vm_state (
+                        name         TEXT PRIMARY KEY,
+                        kind         TEXT NOT NULL DEFAULT '',
+                        ipv4         TEXT NOT NULL DEFAULT '',
+                        handshake_at TIMESTAMPTZ,
+                        rx_bytes     BIGINT NOT NULL DEFAULT 0,
+                        tx_bytes     BIGINT NOT NULL DEFAULT 0,
+                        seen_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+                )`,
 		// N°346 — LIAISONS « toute la maison » du bouclier DNS (résolveur
 		// UDP/53) : IP publique du logement → profil de filtrage. Le DNS
 		// classique n'a AUCUN champ d'identification — l'IP source est

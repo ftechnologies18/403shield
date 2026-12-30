@@ -37,9 +37,24 @@
 #                                       autres LAN déjà étendus préservés) ; la conf relue par
 #                                       wg-mini sert de preuve au cloud (mise à jour copie).
 #   wg-peer.sh remove <nom>           — révocation (bloc + fichiers livrables supprimés)
+#   wg-peer.sh import <nom> [host ports] — N°370 (v7) : RÉEMBARQUEMENT d'un peer client
+#                                      EXISTANT depuis sa conf client (sur STDIN, via wg-mini) —
+#                                      migration de VM : les clés clients sont PRÉSERVÉES (clé privée
+#                                      redérivée côté VM, jamais régénérée), livrable réécrit NORMALISÉ
+#                                      (endpoint + clé serveur courants). host+ports (invité N°342) :
+#                                      sidecar .guest + pin-holes reconstruits.
+#   wg-peer.sh import-router <nom> <pub> <psk> <ip> — N°370 (v7) : réembarquement d'un peer
+#                                      ROUTEUR depuis le matériel public du cloud (la clé privée vit SUR
+#                                      le routeur) — livret .router.txt régénéré (endpoint/clé serveur
+#                                      courants).
+#   wg-peer.sh status                 — N°370 (v7) : état SERVEUR (endpoint, peers, empreinte clé
+#                                      publique) — matière des statistiques publiques anonymes.
 #   wg-peer.sh qr <nom>               — QR de la conf client (les deux formes)
 #   wg-peer.sh show-router <nom>      — ré-affiche le livret d'un routeur
-#   wg-peer.sh reip <ip>              — changement d'endpoint (IP publique)
+#   wg-peer.sh reip <ip|hôte>         — changement d'endpoint (IP publique OU nom d'hôte —
+#                                      N°370 : un endpoint DNS (vpn.403shield.ftci.fr) survit aux
+#                                      migrations : le prochain changement d'IP ne touche que le DNS,
+#                                      plus aucune conf cliente).
 #   wg-peer.sh list                   — tableau des peers (handshake, transferts)
 #
 # SEGMENTS DU POOL TUNNEL (v4 — N°313, décision D-T5 ; v6 — N°342) : le /24
@@ -83,7 +98,7 @@ EP_FILE=/opt/wireguard/endpoint
 [ "$(id -u)" = "0" ] || { echo "root requis"; exit 1; }
 [ -f "$WG_CONF" ] || { echo "wg0.conf absent — lancer mode=install d'abord"; exit 1; }
 cmd="${1:-}"; name="${2:-}"
-usage(){ echo "usage: wg-peer.sh add <nom> [fulltunnel|remote] | add-guest <nom> <ip-hôte> <ports> | guest-restore | add-router <nom> <pubkey> | set-lan <nom> <cidr> | lan-extend <nom> <cidr> | remove <nom> | qr <nom> | show-router <nom> | reip <ip> | list"; exit 1; }
+usage(){ echo "usage: wg-peer.sh add <nom> [fulltunnel|remote] | add-guest <nom> <ip-hôte> <ports> | guest-restore | add-router <nom> <pubkey> | set-lan <nom> <cidr> | lan-extend <nom> <cidr> | import <nom> [host ports] | import-router <nom> <pub> <psk> <ip> | status | remove <nom> | qr <nom> | show-router <nom> | reip <ip|hôte> | list"; exit 1; }
 name2pub(){ awk -v n="$1" 'BEGIN{RS=""} index($0,"# peer: "n"\n")==1{c=split($0,L,"\n"); for(i=1;i<=c;i++) if(L[i]~/^PublicKey = /){sub("PublicKey = ","",L[i]);print L[i]}}' "$WG_CONF"; }
 apply(){ wg syncconf wg0 <(wg-quick strip wg0); }
 
@@ -479,6 +494,120 @@ LIVRET
     chmod 600 "$CONF"
     echo "✅ LAN $LAN étendu dans la conf de '$name' — AllowedIPs = ${NEW}"
     ;;
+  import)
+    # N°370 (v7) — RÉEMBARQUEMENT d'un peer client depuis sa conf (cicatrisation
+    # après migration de VM). La conf client complète arrive sur STDIN (wg-mini,
+    # boucle locale signée HMAC — jamais un argv) : PrivateKey requis (dérivation
+    # de la clé publique ICI — la clé privée ne quitte jamais la VM, jamais
+    # régénérée), PresharedKey (généré si absent — le livrable est alors le seul
+    # porteur), Address requis (l'AllowedIPs du peer serveur = les items Address
+    # normalisés /32 v4 + /128 v6 — le périmètre de routage est une COPIE de
+    # l'adresse, jamais élargi). Segment dérivé de l'adresse v4 : 10.8.0
+    # (historique) toléré, 10.8.1/2/3 = segments v4+ posés si absents ; pour un
+    # INVITÉ (host+ports) : sidecar .guest + pin-holes reconstruits. Livrable
+    # réécrit NORMALISÉ : clés clients conservées, PublicKey/Endpoint SERVEURS
+    # courants — la conf répondue EST la vérité (le backend vérifie clé privée
+    # identique + périmètre identique avant de remplacer sa copie).
+    [ -n "$name" ] || usage
+    echo "$name" | grep -qE '^[a-z0-9][a-z0-9-]{0,31}$' || { echo "❌ nom invalide"; exit 1; }
+    [ -z "$(name2pub "$name")" ] || { echo "❌ peer '$name' existe déjà"; exit 1; }
+    IN=$(cat)
+    printf '%s' "$IN" | grep -q '^PrivateKey = ' || { echo "❌ conf sans PrivateKey — réembarquement impossible"; exit 1; }
+    PRIV=$(printf '%s\n' "$IN" | awk -F' = ' '/^PrivateKey = /{print $2; exit}')
+    [ -n "$PRIV" ] || { echo "❌ PrivateKey illisible"; exit 1; }
+    PUB=$(printf '%s' "$PRIV" | wg pubkey 2>/dev/null) || { echo "❌ PrivateKey invalide"; exit 1; }
+    PSK=$(printf '%s\n' "$IN" | awk -F' = ' '/^PresharedKey = /{print $2; exit}')
+    [ -n "$PSK" ] || PSK=$(umask 077; wg genpsk)
+    ADDR=$(printf '%s\n' "$IN" | awk -F' = ' '/^Address = /{print $2; exit}')
+    [ -n "$ADDR" ] || { echo "❌ conf sans Address — réembarquement impossible"; exit 1; }
+    V4=$(printf '%s\n' "$ADDR" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -E '^10\.8\.[0-3]\.[0-9]+' | head -1)
+    [ -n "$V4" ] || { echo "❌ adresse tunnel hors pool tunnel (10.8.0-3.x attendue) : «${ADDR}»"; exit 1; }
+    V4=$(printf '%s' "$V4" | cut -d/ -f1)
+    SEG=$(printf '%s' "$V4" | awk -F. '{print $1"."$2"."$3}')
+    # AllowedIPs du peer serveur = les items Address normalisés (v4 /32, v6 /128).
+    ALLOWED=$(printf '%s\n' "$ADDR" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -v '^$' | awk \
+      '{ if ($0 ~ /:/) { if ($0 ~ /\//) print $0; else print $0"/128" } else { if ($0 ~ /\//) print $0; else print $0"/32" } }' \
+      | awk 'NR>1{printf ", "} {printf "%s", $0}')
+    GUEST_OK=0
+    case "$SEG" in
+      10.8.0) ;; # historique — segment natif, aucun geste de segment
+      10.8.1|10.8.2)
+        ensure_boot_segments; ensure_runtime_segments ;;
+      10.8.3)
+        # Invité (N°342) : le réembarquement exige le couple host/ports (la
+        # mémoire du pin-hole) — fourni par le cloud depuis la ligne du registre.
+        HOSTIP="${3:-}"; PRT="${4:-}"
+        [ -n "$HOSTIP" ] && [ -n "$PRT" ] || { echo "❌ invité sans host/ports — réembarquement refusé (le pin-hole est la garantie fail-closed)"; exit 1; }
+        echo "$HOSTIP" | grep -qE '^10\.8\.2\.([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$' || { echo "❌ IP hôte invalide : «${HOSTIP}»"; exit 1; }
+        echo "$PRT" | grep -qE '^[0-9]{1,5}(,[0-9]{1,5}){0,5}$' || { echo "❌ ports invalides : «${PRT}»"; exit 1; }
+        ensure_boot_segments; ensure_runtime_segments; ensure_boot_guests
+        GUEST_OK=1 ;;
+      *) echo "❌ segment inattendu : $SEG"; exit 1 ;;
+    esac
+    printf '\n# peer: %s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\n' "$name" "$PUB" "$PSK" "$ALLOWED" >> "$WG_CONF"
+    apply
+    mkdir -p "$PEERS_DIR"
+    [ -s "$EP_FILE" ] || { echo "❌ endpoint inconnu ($EP_FILE absent/vide) — lancez wg-peer.sh reip <ip|hôte> d'abord"; exit 1; }
+    EP=$(cat "$EP_FILE")
+    SPUB=$(server_pub)
+    # Normalisation du livrable : clés clients conservées, serveur courant.
+    printf '%s\n' "$IN" | awk -v spub="$SPUB" -v ep="$EP" '
+      { if ($0 ~ /^\[Peer\]/) inpeer=1 }
+      inpeer && /^PublicKey = /  { print "PublicKey = " spub; next }
+      inpeer && /^Endpoint = /   { print "Endpoint = " ep ":51820"; next }
+      { print }' > "$PEERS_DIR/${name}.conf"
+    chmod 600 "$PEERS_DIR/${name}.conf"
+    if [ "$GUEST_OK" = "1" ]; then
+      printf 'ip=%s\nhost=%s\nports=%s\n' "$V4" "${HOSTIP}" "${PRT}" > "$PEERS_DIR/${name}.guest"
+      chmod 600 "$PEERS_DIR/${name}.guest"
+      guest_restore
+      echo "✅ invité '$name' réembarqué — IP $V4 → hôte ${HOSTIP} ports ${PRT} (pin-hole reconstruit, clés préservées)"
+    else
+      echo "✅ peer '$name' réembarqué (import — clés clients préservées) — IP $V4 — fingerprint $(printf '%s' "$PUB" | sha256sum | cut -c1-12)…"
+    fi
+    ;;
+  import-router)
+    # N°370 (v7) — RÉEMBARQUEMENT d'un peer ROUTEUR depuis le matériel public du
+    # cloud (cicatrisation après migration de VM) : pub (la clé publique du
+    # routeur — sa clé privée vit SUR le routeur, n'a jamais quitté l'appareil),
+    # psk (la mémoire du registre), ip (l'adresse tunnel allouée). Livret
+    # .router.txt régénéré avec l'endpoint et la clé serveur COURANTS — le
+    # backend met WgServerPub/WgEndpoint à jour puis re-file wg_setup (le
+    # routeur reçoit la vérité à jour au check-in suivant, ≤ 45 s).
+    [ -n "$name" ] || usage
+    RPUB="${3:-}"; RPSK="${4:-}"; RIP="${5:-}"
+    echo "$name" | grep -qE '^[a-z0-9][a-z0-9-]{0,31}$' || { echo "❌ nom invalide"; exit 1; }
+    printf '%s' "$RPUB" | grep -qE '^[A-Za-z0-9+/]{43}=$' || { echo "❌ clé publique routeur invalide (44 caractères base64, « = » final)"; exit 1; }
+    printf '%s' "$RPSK" | grep -qE '^[A-Za-z0-9+/]{43}=$' || { echo "❌ PSK invalide (44 caractères base64, « = » final)"; exit 1; }
+    echo "$RIP" | grep -qE '^10\.8\.0\.([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$' || { echo "❌ IP routeur invalide : «${RIP}» (10.8.0.x attendu)"; exit 1; }
+    [ -z "$(name2pub "$name")" ] || { echo "❌ peer '$name' existe déjà"; exit 1; }
+    [ -s "$EP_FILE" ] || { echo "❌ endpoint inconnu ($EP_FILE absent/vide) — lancez wg-peer.sh reip <ip|hôte> d'abord"; exit 1; }
+    EP=$(cat "$EP_FILE")
+    SPUB=$(server_pub)
+    printf '\n# peer: %s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s/32\n' "$name" "$RPUB" "$RPSK" "$RIP" >> "$WG_CONF"
+    apply
+    mkdir -p "$PEERS_DIR"
+    cat > "$PEERS_DIR/${name}.router.txt" <<LIVRET
+address=${RIP}
+server_pub=${SPUB}
+psk=${RPSK}
+endpoint=${EP}:51820
+LIVRET
+    chmod 600 "$PEERS_DIR/${name}.router.txt"
+    echo "✅ peer routeur '$name' réembarqué — IP tunnel $RIP (clé du routeur préservée, livret régénéré)"
+    ;;
+  status)
+    # N°370 (v7) — état SERVEUR : matière des statistiques publiques
+    # (transparence vérifiable) et du diagnostic de dérive. AUCUN secret :
+    # empreinte SHA256 (12 hex) de la clé publique, jamais la clé.
+    PEERS=$(grep -c '^\[Peer\]' "$WG_CONF" 2>/dev/null || true)
+    PEERS=${PEERS:-0}
+    EP=$(cat "$EP_FILE" 2>/dev/null || echo "")
+    echo "endpoint=${EP}"
+    echo "peers=${PEERS}"
+    echo "server_pub_fp=$(server_pub | sha256sum | cut -c1-12)"
+    echo "port=51820"
+    ;;
   remove)
     [ -n "$name" ] || usage
     [ -n "$(name2pub "$name")" ] || { echo "❌ peer '$name' introuvable"; exit 1; }
@@ -511,7 +640,10 @@ LIVRET
     ;;
   reip)
     NEWIP="${2:-}"
-    echo "$NEWIP" | grep -qE '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || { echo "❌ IP invalide"; exit 1; }
+    # N°370 — l'endpoint peut être une IP publique OU un nom d'hôte (un
+    # endpoint DNS survit aux migrations : le prochain changement d'IP ne
+    # touche que le DNS — plus aucune conf cliente à réécrire côté client).
+    echo "$NEWIP" | grep -qE '^([0-9]{1,3}(\.[0-9]{1,3}){3}|[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,})$' || { echo "❌ endpoint invalide (IP publique ou nom d'hôte attendu)"; exit 1; }
     echo "$NEWIP" > "$EP_FILE"
     for f in "$PEERS_DIR"/*.conf; do [ -f "$f" ] && sed -i "s/^Endpoint = .*/Endpoint = ${NEWIP}:51820/" "$f"; done
     for f in "$PEERS_DIR"/*.router.txt; do [ -f "$f" ] && sed -i "s/^endpoint=.*/endpoint=${NEWIP}:51820/" "$f"; done

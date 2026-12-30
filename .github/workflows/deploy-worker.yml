@@ -95,7 +95,8 @@ jobs:
           echo "ligne de démarrage : $LINE"
           echo "$LINE" | grep -q 'backup.export' || { echo "✗ backup.export absent des capacités"; exit 1; }
           echo "$LINE" | grep -q 'dns.feeds' || { echo "✗ dns.feeds absent des capacités"; exit 1; }
-          echo "✓ worker : capacités backup.export + dns.feeds servies"
+          echo "$LINE" | grep -q 'vpn.reconcile' || { echo "✗ vpn.reconcile absent des capacités"; exit 1; }
+          echo "✓ worker : capacités backup.export + dns.feeds + vpn.reconcile servies"
           REMOTE
           rm -f /tmp/oracle_key
 
@@ -106,5 +107,5 @@ jobs:
             echo "### deploy-worker"
             echo "- binaire : \`worker-rs/target/release/mikcloud-worker\` (amd64, cargo release)"
             echo "- rollback : \`/opt/mikcloud-worker/mikcloud-worker.bak-<stamp>\` (un \`install\` + \`systemctl restart\`)"
-            echo "- le worker ne tient aucun état : file \`jobs\` et \`dns_feed_state\` vivent en base"
+            echo "- le worker ne tient aucun état : file \`jobs\`, \`dns_feed_state\` et \`vpn_vm_state\` vivent en base"
           } >> "$GITHUB_STEP_SUMMARY"

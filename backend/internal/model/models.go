@@ -807,3 +807,18 @@ type Batch struct {
 }
 
 // Tenant — infos du tenant.
+
+// FindRouterByWgPeerName — retrouve le routeur portant CE nom de peer
+// serveur (N°370, cicatrisation : le nom wg-peer.sh est la clé de
+// réconciliation cloud ↔ wg0).
+func FindRouterByWgPeerName(db *DB, name string) *Router {
+	if name == "" {
+		return nil
+	}
+	for i := range db.Routers {
+		if db.Routers[i].WgPeerName == name {
+			return &db.Routers[i]
+		}
+	}
+	return nil
+}

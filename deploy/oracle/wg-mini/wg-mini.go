@@ -91,7 +91,7 @@ import (
         "time"
 )
 
-const version = "v6"
+const version = "v7"
 
 var (
         addr       = envOr("WG_MINI_ADDR", "127.0.0.1:4020")
@@ -115,6 +115,11 @@ var routerNameRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
 // pubKeyRe — clé publique WireGuard (44 caractères base64 std, « = » final) :
 // la même validation que wg-peer.sh add-router côté cloud (agent.ValidWgKey).
 var pubKeyRe = regexp.MustCompile(`^[A-Za-z0-9+/]{43}=$`)
+
+// routerIPv4Re — adresse tunnel d'un ROUTEUR (N°370, /v1/import-router :
+// segment gestion 10.8.0.x — l'adresse vient du registre cloud, elle doit
+// être du pool).
+var routerIPv4Re = regexp.MustCompile(`^10\.8\.0\.([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$`)
 
 // peerAnyRe — /v1/remove accepte les DEUX espaces de noms (B2C vpn-* et
 // routeurs de gestion) : la révocation automatique N°307 en dépend. Un
@@ -225,6 +230,28 @@ func runScript(ctx context.Context, args ...string) (string, error) {
                         return "", errors.New("wg-peer.sh a dépassé 20 s — vérifiez wg0 sur la VM")
                 }
                 // dernier message utile du script (« ❌ … ») pour la console cloud
+                msg := lastLine(string(out))
+                if msg == "" {
+                        msg = err.Error()
+                }
+                return "", errors.New(msg)
+        }
+        return string(out), nil
+}
+
+// runScriptStdin — comme runScript, la CHAÎNE arrive sur STDIN (N°370 —
+// l'import d'une conf client : une clé privée ne doit JAMAIS apparaître
+// dans un argv visible du ps).
+func runScriptStdin(ctx context.Context, input string, args ...string) (string, error) {
+        c, cancel := context.WithTimeout(ctx, scriptTimeout)
+        defer cancel()
+        cmd := exec.CommandContext(c, scriptPath, args...)
+        cmd.Stdin = strings.NewReader(input)
+        out, err := cmd.CombinedOutput()
+        if err != nil {
+                if c.Err() == context.DeadlineExceeded {
+                        return "", errors.New("wg-peer.sh a dépassé 20 s — vérifiez wg0 sur la VM")
+                }
                 msg := lastLine(string(out))
                 if msg == "" {
                         msg = err.Error()
@@ -554,6 +581,165 @@ func handlePing(w http.ResponseWriter, r *http.Request) {
         writeJSON(w, http.StatusOK, map[string]any{"ok": true, "service": "wg-mini", "version": version})
 }
 
+// handleImport — N°370 (v7) — POST /v1/import {"name":"vpn-…","conf":"…",
+// "guestHost":"","guestPorts":""} : RÉEMBARQUE un peer client EXISTANT
+// depuis sa conf stockée (cicatrisation après migration de VM — la clé
+// privée du client est PRÉSERVÉE, extraite puis redérivée côté VM, jamais
+// régénérée). La conf arrive dans le corps signé HMAC de la boucle locale
+// (même frontière de confiance que add qui la fait sortir au
+// provisionnement) et part vers wg-peer.sh sur STDIN (jamais un argv).
+// guestHost/guestPorts (Accès Invité N°342) : reconstruisent le sidecar
+// .guest + les pin-holes — la mémoire VM des invités a péri avec l'ancienne
+// VM. La conf NORMALISÉE (endpoint + clé publique serveur COURANTS) est
+// relue et renvoyée : la réponse EST la preuve (le backend vérifie clé
+// privée identique + périmètre identique).
+func handleImport(w http.ResponseWriter, r *http.Request) {
+        var req struct {
+                Name       string `json:"name"`
+                Conf       string `json:"conf"`
+                GuestHost  string `json:"guestHost"`
+                GuestPorts string `json:"guestPorts"`
+        }
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+                fail(w, http.StatusBadRequest, "corps invalide")
+                return
+        }
+        name := strings.TrimSpace(req.Name)
+        conf := strings.TrimSpace(req.Conf)
+        if !nameRe.MatchString(name) {
+                fail(w, http.StatusBadRequest, "nom de peer invalide (attendu vpn-… minuscules/tirets)")
+                return
+        }
+        if conf == "" || !strings.Contains(conf, "PrivateKey = ") {
+                fail(w, http.StatusBadRequest, "conf client sans PrivateKey — réembarquement impossible")
+                return
+        }
+        if len(conf) > 8<<10 {
+                fail(w, http.StatusBadRequest, "conf client trop volumineuse")
+                return
+        }
+        start := time.Now()
+        var out string
+        var err error
+        if gh, gp := strings.TrimSpace(req.GuestHost), strings.TrimSpace(req.GuestPorts); gh != "" || gp != "" {
+                if gh == "" || gp == "" {
+                        fail(w, http.StatusBadRequest, "invité : host et ports doivent être fournis ensemble")
+                        return
+                }
+                out, err = runScriptStdin(r.Context(), conf, "import", name, gh, gp)
+        } else {
+                out, err = runScriptStdin(r.Context(), conf, "import", name)
+        }
+        if err != nil {
+                log.Printf("[import] %s échec (%s) : %v", name, time.Since(start).Round(time.Millisecond), err)
+                fail(w, http.StatusBadGateway, err.Error())
+                return
+        }
+        raw, err := os.ReadFile(confPath(name))
+        if err != nil {
+                log.Printf("[import] %s réembarqué mais conf illisible : %v", name, err)
+                fail(w, http.StatusInternalServerError, "peer réembarqué sur wg0 mais conf illisible — vérifiez "+peersDir)
+                return
+        }
+        confOut := string(raw)
+        log.Printf("[import] %s ok (%s, fingerprint conservé)", name, time.Since(start).Round(time.Millisecond))
+        writeJSON(w, http.StatusOK, map[string]any{
+                "ok":   true,
+                "name": name,
+                "ip":   parseIPFromConf(confOut),
+                "conf": confOut,
+                "_":    lastLine(string(out)), // trace wg-peer.sh (jamais la conf)
+        })
+}
+
+// handleImportRouter — N°370 (v7) — POST /v1/import-router
+// {"name":"r-…","pub":"…=","psk":"…=","ip":"10.8.0.N"} : RÉEMBARQUE un peer
+// ROUTEUR depuis le matériel PUBLIC du cloud (la clé privée du routeur vit
+// SUR le routeur, elle n'a jamais quitté l'appareil ; le PSK et l'adresse
+// tunnel sont la mémoire du registre). Le livret .router.txt est régénéré
+// (endpoint + clé serveur COURANTS) et relu : même réponse que add-router,
+// le backend met à jour WgServerPub/WgEndpoint puis re-file wg_setup.
+func handleImportRouter(w http.ResponseWriter, r *http.Request) {
+        var req struct {
+                Name string `json:"name"`
+                Pub  string `json:"pub"`
+                PSK  string `json:"psk"`
+                IP   string `json:"ip"`
+        }
+        if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+                fail(w, http.StatusBadRequest, "corps invalide")
+                return
+        }
+        name := strings.TrimSpace(req.Name)
+        pub := strings.TrimSpace(req.Pub)
+        psk := strings.TrimSpace(req.PSK)
+        ip := strings.TrimSpace(req.IP)
+        if !routerNameRe.MatchString(name) || strings.HasPrefix(name, "vpn-") {
+                fail(w, http.StatusBadRequest, "nom de peer routeur invalide (minuscules/chiffres/tirets, sans préfixe vpn-)")
+                return
+        }
+        if !pubKeyRe.MatchString(pub) || !pubKeyRe.MatchString(psk) {
+                fail(w, http.StatusBadRequest, "clé publique ou PSK invalide (44 caractères base64, « = » final)")
+                return
+        }
+        if !routerIPv4Re.MatchString(ip) {
+                fail(w, http.StatusBadRequest, "adresse tunnel routeur invalide (10.8.0.x attendu)")
+                return
+        }
+        start := time.Now()
+        out, err := runScript(r.Context(), "import-router", name, pub, psk, ip)
+        if err != nil {
+                log.Printf("[import-router] %s échec (%s) : %v", name, time.Since(start).Round(time.Millisecond), err)
+                fail(w, http.StatusBadGateway, err.Error())
+                return
+        }
+        raw, err := os.ReadFile(filepath.Join(peersDir, name+".router.txt"))
+        if err != nil {
+                log.Printf("[import-router] %s posé mais livret illisible : %v", name, err)
+                fail(w, http.StatusInternalServerError, "peer routeur posé sur wg0 mais livret illisible — vérifiez "+peersDir)
+                return
+        }
+        livret := parseLivret(string(raw))
+        if livret["address"] == "" || livret["server_pub"] == "" || livret["psk"] == "" || livret["endpoint"] == "" {
+                log.Printf("[import-router] %s livret incomplet", name)
+                fail(w, http.StatusInternalServerError, "livret routeur incomplet — vérifiez wg-peer.sh sur la VM")
+                return
+        }
+        log.Printf("[import-router] %s ok (%s)", name, time.Since(start).Round(time.Millisecond))
+        writeJSON(w, http.StatusOK, map[string]any{
+                "ok":        true,
+                "name":      name,
+                "address":   livret["address"],
+                "serverPub": livret["server_pub"],
+                "psk":       livret["psk"],
+                "endpoint":  livret["endpoint"],
+                "_":         lastLine(string(out)),
+        })
+}
+
+// handleStatus — N°370 (v7) — GET /v1/status : l'état SERVEUR du tunnel
+// (wg-peer.sh status) — l'endpoint servi dans les confs, le nombre de peers
+// embarqués, l'empreinte SHA256 (12 hex) de la clé publique serveur. Du
+// PUBLIC par construction : statistiques anonymes + diagnostic de dérive.
+func handleStatus(w http.ResponseWriter, r *http.Request) {
+        out, err := runScript(r.Context(), "status")
+        if err != nil {
+                log.Printf("[status] échec : %v", err)
+                fail(w, http.StatusBadGateway, err.Error())
+                return
+        }
+        kv := parseLivret(out)
+        peers := 0
+        fmt.Sscanf(kv["peers"], "%d", &peers)
+        writeJSON(w, http.StatusOK, map[string]any{
+                "ok":          true,
+                "version":     version,
+                "endpoint":    kv["endpoint"],
+                "peers":       peers,
+                "serverPubFp": kv["server_pub_fp"],
+        })
+}
+
 // peerAllowedIPs — N°315 — relit la ligne AllowedIPs du bloc [Peer] d'un
 // peer de wg0.conf (même parcours par marqueur « # peer: » que name2pub côté
 // script). Information NON secrète (aucune clé touchée) : c'est la matière
@@ -722,8 +908,11 @@ func main() {
         mux.HandleFunc("POST /v1/remove", signed(handleRemove))
         mux.HandleFunc("POST /v1/set-lan", signed(handleSetLan))
         mux.HandleFunc("POST /v1/lan-extend", signed(handleLanExtend))
+        mux.HandleFunc("POST /v1/import", signed(handleImport))
+        mux.HandleFunc("POST /v1/import-router", signed(handleImportRouter))
         mux.HandleFunc("GET /v1/conf", signed(handleConf))
         mux.HandleFunc("GET /v1/list", signed(handleList))
+        mux.HandleFunc("GET /v1/status", signed(handleStatus))
         mux.HandleFunc("GET /v1/ping", signed(handlePing))
         srv := &http.Server{
                 Addr:              addr,

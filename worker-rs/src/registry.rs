@@ -40,6 +40,10 @@ pub async fn dispatch(job: &ClaimedJob) -> Result<CapabilityResult, JobError> {
             let payload = contract::parse_dns_feeds(&job.payload)?;
             crate::dnsfeeds::run(&payload).await
         }
+        contract::VPN_RECONCILE => {
+            let payload = contract::parse_vpn_reconcile(&job.payload)?;
+            crate::vpnreconcile::run(&payload).await
+        }
         // Capacités v2+ (threatfeed.parse, csv.export) : refus explicite
         // tant que le module n'est pas enregistré — jamais un rejeu fantôme.
         other => Err(JobError::Permanent(format!(
@@ -50,7 +54,7 @@ pub async fn dispatch(job: &ClaimedJob) -> Result<CapabilityResult, JobError> {
 
 /// supported_types — inventaire des capacités de CE build (healthcheck).
 pub fn supported_types() -> &'static [&'static str] {
-    &[contract::BACKUP_EXPORT, contract::DNS_FEEDS]
+    &[contract::BACKUP_EXPORT, contract::DNS_FEEDS, contract::VPN_RECONCILE]
 }
 
 #[cfg(test)]

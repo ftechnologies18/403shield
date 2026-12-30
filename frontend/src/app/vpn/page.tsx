@@ -13,6 +13,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import ProductPage from "@/components/landing/product-page";
 import SignupModal from "@/components/landing/signup-modal";
+import { VpnLiveStats } from "@/components/landing/vpn-live-stats";
 
 export default function VpnPage() {
   const router = useRouter();
@@ -24,6 +25,11 @@ export default function VpnPage() {
         page="vpn"
         onSignIn={() => router.push("/login")}
         onSignUp={() => setSignupOpen(true)}
+        underHero={
+          <VpnLiveStats
+            apiBase={(process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "")}
+          />
+        }
       />
       {/* SignupModal global — ouvrable depuis la page produit. */}
       <SignupModal open={signupOpen} onOpenChange={setSignupOpen} />

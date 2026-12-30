@@ -127,6 +127,33 @@ pub const DNS_FEEDS: &str = "dns.feeds";
 /// Version courante du contrat `dns.feeds`.
 pub const DNS_FEEDS_VERSION: i32 = 1;
 
+/// Type de la capacité d'observation du tunnel WireGuard (N°370).
+pub const VPN_RECONCILE: &str = "vpn.reconcile";
+/// Version courante du contrat `vpn.reconcile`.
+pub const VPN_RECONCILE_VERSION: i32 = 1;
+
+/// Payload de `vpn.reconcile` v1 — VIDE volontairement : l'observateur n'a
+/// besoin d'aucune référence (la cible est la boucle locale wg-mini, le
+/// secret vient de l'env du worker — clause références-seulement N°358).
+/// Un payload enrichi côté Go sans bump de version échoue FRANCHEMENT
+/// (deny_unknown_fields — drift détecté, jamais ignoré).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VpnReconcileV1 {
+    pub version: i32,
+}
+
+/// parse_vpn_reconcile — valide la version puis le schéma du payload.
+pub fn parse_vpn_reconcile(payload: &Value) -> Result<VpnReconcileV1, ContractError> {
+    let raw_version = payload
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| ContractError::InvalidPayload("champ « version » manquant".into()))?;
+    check_version(&[VPN_RECONCILE_VERSION], raw_version as i32)?;
+    serde_json::from_value(payload.clone())
+        .map_err(|e| ContractError::InvalidPayload(e.to_string()))
+}
+
 /// Un genre de listes à rafraîchir (références publiques uniquement).
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -162,4 +189,39 @@ pub fn parse_dns_feeds(payload: &Value) -> Result<DnsFeedsV1, ContractError> {
         return Err(ContractError::InvalidPayload("aucun genre à rafraîchir".into()));
     }
     Ok(parsed)
+}
+
+#[cfg(test)]
+mod vpn_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn vpn_reconcile_v1_accepte_le_payload_nu() {
+        let p = json!({"version": 1});
+        let got = parse_vpn_reconcile(&p).expect("v1 valide");
+        assert_eq!(got.version, 1);
+    }
+
+    #[test]
+    fn vpn_reconcile_refuse_une_version_future() {
+        let err = parse_vpn_reconcile(&json!({"version": 2})).expect_err("v2 refusée");
+        assert!(matches!(err, ContractError::UnknownVersion { got: 2, .. }));
+    }
+
+    #[test]
+    fn vpn_reconcile_refuse_un_payload_enrichi_sans_bump() {
+        // deny_unknown_fields : le drift Go→Rust est détecté FRANCHEMENT.
+        let err = parse_vpn_reconcile(&json!({"version": 1, "surprise": true}))
+            .expect_err("champ inconnu refusé");
+        assert!(matches!(err, ContractError::InvalidPayload(_)));
+    }
+
+    #[test]
+    fn vpn_reconcile_refuse_un_payload_sans_version() {
+        assert!(matches!(
+            parse_vpn_reconcile(&json!({})),
+            Err(ContractError::InvalidPayload(_))
+        ));
+    }
 }

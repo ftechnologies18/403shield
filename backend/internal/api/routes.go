@@ -360,6 +360,10 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/public/dns/recover", a.handlePublicDnsRecover)
 	// N°363 — transparence publique (comptages anonymes, jamais un domaine).
 	mux.HandleFunc("GET /api/public/dns/stats", a.handlePublicDnsStats)
+	// N°370 — transparence publique du TUNNEL VPN (miroir DNS : agrégats
+	// anonymes — endpoint servi, peers réels du wg0, fraîcheur des
+	// handshakes, dérive cloud↔VM ; jamais une conf, jamais une clé).
+	mux.HandleFunc("GET /api/public/vpn/stats", a.handlePublicVpnStats)
 	// N°313 — module TUNNEL (Programme Tunnel, phase 1 : fondations de la
 	// console séparée, D-T2/D-T3) : auth passwordless par code e-mail
 	// (DEUX routes publiques — whitelist middleware.go + quotas IP dédiés
