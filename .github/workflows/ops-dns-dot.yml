@@ -328,7 +328,7 @@ jobs:
           set +e
           /root/.acme.sh/acme.sh --issue --dns dns_cf \
             -d "$ZONE_D" -d "*.$ZONE_D" \
-            --server letsencrypt --keylength ec-256 2>&1 | tail -6
+            --server letsencrypt --keylength ec-384 2>&1 | tail -6
           rc="${PIPESTATUS[0]}"
           set -e
           [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] || { echo "✗ acme.sh --issue a échoué (rc=$rc)"; exit "$rc"; }
