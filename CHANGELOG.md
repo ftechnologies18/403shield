@@ -55,6 +55,22 @@ N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
   secret, publication des agrégats) — suite complète verte.
 - `main.go` : bascule balayages internes ↔ worker par le flag.
 
+### Les cicatrices du déploiement (toutes corrigées dans la foulée, toutes testables)
+- **Typage int4** : `domain_count INTEGER` recevait un paramètre Rust `i64` (int8 pour
+  tokio-postgres) — PostgreSQL rejetait l'UPSERT des TROIS genres et le job bouclait en
+  « aucun genre rafraîchi (réseau/base KO) ». Corrigé par cast `i32` + relecture int4→i32 ;
+  le rejeu a servi de preuve (le cycle suivant a tout écrit).
+- **Observateur de fraîcheur** : un job terminé que le planificateur n'a PAS enfilé (rejeu
+  administratif, course de redémarrage, reaper) n'attend plus le prochain cycle — chaque tick
+  publie un état plus frais que la dernière publication.
+- **Instant de publication** : `publishDnsFeedsState` sert le plus grand `updated_at` (c'est lui
+  qui fait courir l'intervalle) ; table vide → instant zéro → premier enfilage immédiat, jamais
+  6 h de vide au premier boot.
+- **Preuve en production (30/12 17:06 UTC)** : cycle complet — Go enfile, worker télécharge
+  (URLhaus 83 Mo + OpenPhish + alternates StevenBlack, 0 flux en échec), écrit
+  `dns_feed_state` (threats=1640, adult=76461, gambling=7090), Go publie au boot suivant —
+  l'API publique sert ces nombres et la vitrine /dns les affiche.
+
 ### deploy-worker.yml (NOUVEAU — le chemin de déploiement du worker n'existait pas)
 - Build release sur le runner, SFTP, installation AVEC SAUVEGARDE du binaire précédent (rollback =
   un `install`), restart, preuve des capacités servies (la ligne de démarrage doit lister
