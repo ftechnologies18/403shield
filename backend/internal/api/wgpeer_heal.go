@@ -39,9 +39,19 @@ package api
 import (
 	"fmt"
 	"log"
+	"sync"
 
+	"mikcloud/hotspot-api/internal/agent"
 	"mikcloud/hotspot-api/internal/model"
 )
+
+// vpnHealMu — UNE SEULE cicatrisation à la fois : le boot et le balayage
+// horaire peuvent se chevaucher (VM lente, imports wg-peer.sh ~2 s par
+// peer) — deux imports concurrents du MÊME peer doublonneraient le bloc
+// [Peer] dans wg0.conf (cicatrice du 30/12 : 12 blocs pour 6 peers). Le
+// verrou sérialise collecte+exécution ; le second passage (qui attend) ne
+// retrouve ensuite que du déjà-embarqué — idempotent, zéro geste.
+var vpnHealMu sync.Mutex
 
 // healJob — un réembarquement à exécuter (matériel copié SOUS verrou —
 // la conf est un texte, le pointeur ne traverse pas).
@@ -64,6 +74,8 @@ type healJob struct {
 // interrompt SANS écriture (le passage suivant réessaie — le balayage
 // horaire publicvpn_sweep et le boot l'appellent).
 func (a *API) RunVpnPeerHealOnce() (healed, unhealed int, err error) {
+	vpnHealMu.Lock()
+	defer vpnHealMu.Unlock()
 	if !wgMiniConfigured() {
 		return 0, 0, fmt.Errorf("wg-mini non configuré (WG_MINI_SECRET absent) — cicatrisation impossible")
 	}
@@ -121,7 +133,16 @@ func (a *API) RunVpnPeerHealOnce() (healed, unhealed int, err error) {
 			continue
 		}
 		inCloud[r.WgPeerName] = true
-		if r.Mode != "agent" || r.WgState != "active" || vmSet[r.WgPeerName] {
+		if vmSet[r.WgPeerName] || r.Mode != "agent" {
+			continue // déjà embarqué, ou pas un routeur agent
+		}
+		// N°370 (cicatrice du 30/12 19:38) — le peer doit VIVRE sur le wg0 dès
+		// que le matériel existe, MÊME en « pending_setup » : le wg_setup re-filé
+		// au boot retourne l'état du routeur AVANT que ce heal ne passe (goroutine
+		// concurrente) et le routeur ne peut connecter qu'à un peer PRÉSENT. Seuls
+		// « off » (vide) et « pending_keygen » (pas encore de clé publique côté
+		// routeur) sont hors périmètre.
+		if r.WgState == "" || r.WgState == "pending_keygen" {
 			continue
 		}
 		if r.WgPub == "" || r.WgIPv4 == "" || r.WgPSK == "" {
@@ -197,11 +218,23 @@ func (a *API) RunVpnPeerHealOnce() (healed, unhealed int, err error) {
 				healed++
 			}
 		case "router":
-			if r := model.FindRouterByWgPeerName(db, j.name); r != nil && r.Mode == "agent" && r.WgState == "active" {
+			if r := model.FindRouterByWgPeerName(db, j.name); r != nil && r.Mode == "agent" &&
+				(r.WgState == "active" || r.WgState == "pending_setup") {
 				r.WgServerPub = res.livret.ServerPub // la clé serveur a CHANGÉ avec la VM
 				r.WgEndpoint = res.livret.Endpoint
 				r.WgError = ""
-				a.logActivity(db, r.AccountID, "vpn", j.name+" : "+j.reason+" — wg_setup re-filé (endpoint + clé serveur à jour)")
+				// N°370 — un wg_setup déjà EN FILE (re-filé au boot par la goroutine
+				// concurrente AVANT que ce heal ne mette la clé à jour) porte les
+				// ANCIENNES valeurs : si la commande n'a pas encore quitté la file,
+				// son payload est réécrit avec la vérité à jour — sinon le routeur
+				// appliquerait l'ancienne clé serveur et le tunnel resterait muet.
+				if cmd := pendingCommandOfKind(db, r.ID, model.CmdWgSetup); cmd != nil && cmd.Status == "queued" {
+					if host, port, perr := parseEndpointWG(r.WgEndpoint); perr == nil &&
+						agent.ValidWgIPv4(r.WgIPv4) && agent.ValidWgKey(r.WgServerPub) && agent.ValidWgKey(r.WgPSK) {
+						cmd.Payload = agent.WgSetupPayloadFrom(r.WgServerPub, r.WgPSK, agent.WgIPv4WithPrefix(r.WgIPv4), host, port, wgAllowedSourcesLocked(db, r.AccountID))
+					}
+				}
+				a.logActivity(db, r.AccountID, "vpn", j.name+" : "+j.reason+" — wg_setup à jour (endpoint + clé serveur courants)")
 				a.queueWgSetupRefreshLocked(nil, db, r.AccountID, "cicatrisation : endpoint et clé serveur à jour après réembarquement")
 				healed++
 			}

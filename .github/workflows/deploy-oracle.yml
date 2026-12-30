@@ -56,7 +56,12 @@ jobs:
         # arm64 = cible finale A1.Flex. Bascule : Settings → Secrets and
         # variables → Actions → Variables → ORACLE_GOARCH=arm64.
         env:
-          GOARCH: ${{ vars.ORACLE_GOARCH }}
+          # N°370 — la cible prod est vm1-403shield (E2.Micro x86-64) : amd64
+          # IMPOSÉ — la variable de dépôt ORACLE_GOARCH (arm64, ère A1) a
+          # provoqué un « Exec format error » crash-loop le 30/12 (181
+          # redémarrages, service indisponible ~20 min). JAMAIS de variable
+          # d'architecture sur le chemin prod sans garde IP (cf. ops-dns-*).
+          GOARCH: amd64
         run: |
           cd backend
           GOARCH="${GOARCH:-amd64}" CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o ../dist/mikcloud-server .

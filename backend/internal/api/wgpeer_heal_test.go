@@ -128,18 +128,28 @@ func TestVpnPeerHealPeerActiveImporte(t *testing.T) {
 func TestVpnPeerHealRouteurImporte(t *testing.T) {
 	a, st := newHealTest(t)
 	st.Lock()
-	st.Data().Routers = append(st.Data().Routers, model.Router{
-		ID: "r1", AccountID: model.AccountMainID, Name: "Baobab-01",
-		Mode: "agent", WgState: "active", WgPeerName: "r-baobab",
-		WgPub: routerPub, WgPSK: routerPsk,
-		WgIPv4: "10.8.0.7", WgServerPub: oldPubSrv, WgEndpoint: "84.235.228.160:51820",
-	})
+	st.Data().Routers = append(st.Data().Routers,
+		model.Router{
+			ID: "r1", AccountID: model.AccountMainID, Name: "Baobab-01",
+			Mode: "agent", WgState: "active", WgPeerName: "r-baobab",
+			WgPub: routerPub, WgPSK: routerPsk,
+			WgIPv4: "10.8.0.7", WgServerPub: oldPubSrv, WgEndpoint: "84.235.228.160:51820",
+		},
+		// N°370 — un routeur en « pending_setup » (wg_setup re-filé au boot par
+		// la goroutine concurrente) DOIT être réembarqué aussi : le routeur ne
+		// peut connecter qu'à un peer PRÉSENT sur le wg0.
+		model.Router{
+			ID: "r2", AccountID: model.AccountMainID, Name: "Baobab-02",
+			Mode: "agent", WgState: "pending_setup", WgPeerName: "r-baobab2",
+			WgPub: routerPub, WgPSK: routerPsk,
+			WgIPv4: "10.8.0.8", WgServerPub: oldPubSrv, WgEndpoint: "84.235.228.160:51820",
+		})
 	st.Save()
 	st.Unlock()
 	t.Cleanup(func() { wgMiniImportRouterFn, wgMiniListFn = wgMiniImportRouter, wgMiniList })
-	var gotName, gotPub, gotPsk, gotIP string
+	got := map[string][3]string{} // name → [pub, psk, ip]
 	wgMiniImportRouterFn = func(name, pub, psk, ip string) (wgMiniRouterLivret, error) {
-		gotName, gotPub, gotPsk, gotIP = name, pub, psk, ip
+		got[name] = [3]string{pub, psk, ip}
 		return wgMiniRouterLivret{Address: ip, ServerPub: newSrvPub, PSK: psk, Endpoint: "129.151.248.99:51820"}, nil
 	}
 	wgMiniListFn = func() ([]wgMiniPeer, error) { return []wgMiniPeer{}, nil }
@@ -148,11 +158,17 @@ func TestVpnPeerHealRouteurImporte(t *testing.T) {
 	if err != nil {
 		t.Fatalf("heal : %v", err)
 	}
-	if healed != 1 {
-		t.Fatalf("healed=%d, attendu 1", healed)
+	if healed != 2 {
+		t.Fatalf("healed=%d, attendu 2 (active + pending_setup)", healed)
 	}
-	if gotName != "r-baobab" || gotPub != routerPub || gotIP != "10.8.0.7" || gotPsk == "" {
-		t.Fatalf("matériel routeur mal transmis : %q/%q/%q/%q", gotName, gotPub, gotPsk, gotIP)
+	if len(got) != 2 {
+		t.Fatalf("2 imports routeur attendus, got %d : %v", len(got), got)
+	}
+	if v, ok := got["r-baobab"]; !ok || v[0] != routerPub || v[2] != "10.8.0.7" || v[1] == "" {
+		t.Fatalf("matériel routeur r-baobab mal transmis : %v", v)
+	}
+	if v, ok := got["r-baobab2"]; !ok || v[0] != routerPub || v[2] != "10.8.0.8" || v[1] == "" {
+		t.Fatalf("matériel routeur r-baobab2 mal transmis : %v", v)
 	}
 	st.Lock()
 	r := model.FindRouterByWgPeerName(st.Data(), "r-baobab")
