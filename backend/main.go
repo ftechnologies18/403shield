@@ -154,6 +154,7 @@ func main() {
 	// un flux injoignable ne vide jamais l'agrégat précédent. Aucune écriture
 	// store (état rebuildable, jamais persisté).
 	go engine.RunDnsThreatsSweepForever()
+	go engine.RunDnsCategoriesSweepForever() // N°359 — catégories adulte/jeux d'argent vivantes
 	// N°347 — balayage horaire du canal B2C de l'abonnement DNS « TOURACO »
 	// (vitrine /dns — miroir strict du balayage VPN N°301, SANS le
 	// réseau) : termes des commandes provisionnées (le droit cesse, les

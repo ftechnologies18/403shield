@@ -514,7 +514,7 @@ func (a *API) udp53Dispatch(srcIP string, msg []byte) []byte {
 	q, perr := dnsshield.ParseQuery(msg)
 	if perr != nil {
 		// Fail-open : message incompréhensible → forward tel quel.
-		if resp, err := dnsshield.Forward(msg); err == nil {
+		if resp, err := dnsshield.ForwardCached(msg); err == nil {
 			return resp
 		}
 		return nil
@@ -533,15 +533,16 @@ func (a *API) udp53Dispatch(srcIP string, msg []byte) []byte {
 	}
 	a.udp53Touch(srcIP)
 	// 3. Le moteur (l'ordre figé N°339, identique sur les trois canaux).
-	switch dnsshield.Decide(profile, q.Name, time.Now().UTC()) {
+	verdict, why := dnsshield.DecideDetailed(profile, q.Name, time.Now().UTC())
+	switch verdict {
 	case dnsshield.VerdictBlock:
-		a.dnsLogEvent(profile.ID, q.Name, model.DnsEventBlocked)
+		a.dnsLogEvent(profile.ID, q.Name, dnsBlockAction(why))
 		return dnsshield.BuildBlocked(q)
 	case dnsshield.VerdictCurfew:
 		a.dnsLogEvent(profile.ID, q.Name, model.DnsEventCurfew)
 		return dnsshield.BuildRefused(q)
 	default:
-		if resp, err := dnsshield.Forward(msg); err == nil {
+		if resp, err := dnsshield.ForwardCached(msg); err == nil {
 			return resp
 		}
 		dotLogThrottle("udp53upstream", "N°346 UDP53 : amont mort — silence (la box retombe sur le DNS secondaire)")

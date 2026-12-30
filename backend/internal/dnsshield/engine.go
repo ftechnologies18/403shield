@@ -70,28 +70,47 @@ func init() {
 }
 
 // Decide — la décision pour une question (nom minuscule attendu —
-// ParseQuery normalise déjà) à l'instant t.
+// ParseQuery normalise déjà) à l'instant t. Enveloppe de DecideDetailed
+// (N°359/360 : la cause du blocage alimente le journal et le rapport).
 func Decide(p *model.DnsProfile, qname string, now time.Time) Verdict {
+	v, _ := DecideDetailed(p, qname, now)
+	return v
+}
+
+// Reason — la cause d'un blocage (N°359/360) : le journal des événements
+// distingue « lookalike » (usurpation de marque — signal de danger) du
+// « blocked » générique ; les autres causes alimentent les compteurs du
+// rapport (handleDnsShieldProfileReport).
+const (
+	ReasonRule      = "rule"
+	ReasonThreat    = "threat"
+	ReasonAdult     = "adult"
+	ReasonGambling  = "gambling"
+	ReasonLookalike = "lookalike"
+)
+
+// DecideDetailed — la décision ET sa cause ("" pour Allow/Curfew).
+func DecideDetailed(p *model.DnsProfile, qname string, now time.Time) (Verdict, string) {
 	qname = strings.ToLower(strings.TrimSuffix(qname, "."))
 
 	// 1. Allowlist : dépasse tout (l'exception « devoirs »).
 	for _, r := range model.DnsRulesList(p.AllowRules) {
 		if model.DnsRuleMatches(r, qname) {
-			return VerdictAllow
+			return VerdictAllow, ""
 		}
 	}
 
 	// 2. Couvre-feu (FamilyGuard N°82, réutilisé tel quel).
 	if p.CurfewSpec != "" {
 		if cfg, ok := model.ParseFamilyGuardSpec(p.CurfewSpec); ok && cfg.ActiveAt(now) {
-			return VerdictCurfew
+			return VerdictCurfew, ""
 		}
 	}
 
 	// 3. Règle bloquer perso.
 	for _, r := range model.DnsRulesList(p.BlockRules) {
 		if model.DnsRuleMatches(r, qname) {
-			return VerdictBlock
+			return VerdictBlock, ReasonRule
 		}
 	}
 
@@ -102,21 +121,32 @@ func Decide(p *model.DnsProfile, qname string, now time.Time) Verdict {
 	// toujours TOUT (ordre figé en tête de fichier).
 	if p.Level == model.DnsLevelThreats || p.Level == model.DnsLevelFamily {
 		if ThreatListed(qname) {
-			return VerdictBlock
+			return VerdictBlock, ReasonThreat
+		}
+		// N°360 — Bouclier Argent Mobile : usurpation de marque (le nom
+		// est pur, la liste des marques est en source — cf. lookalike.go).
+		if LookalikeBrand(qname) != "" {
+			return VerdictBlock, ReasonLookalike
 		}
 	}
 	if p.Level == model.DnsLevelFamily {
 		for _, r := range categoryAdult {
 			if model.DnsRuleMatches(r, qname) {
-				return VerdictBlock
+				return VerdictBlock, ReasonAdult
 			}
+		}
+		if CategoryListed(CategoryAdult, qname) {
+			return VerdictBlock, ReasonAdult
 		}
 		for _, r := range categoryGambling {
 			if model.DnsRuleMatches(r, qname) {
-				return VerdictBlock
+				return VerdictBlock, ReasonGambling
 			}
+		}
+		if CategoryListed(CategoryGambling, qname) {
+			return VerdictBlock, ReasonGambling
 		}
 	}
 
-	return VerdictAllow
+	return VerdictAllow, ""
 }

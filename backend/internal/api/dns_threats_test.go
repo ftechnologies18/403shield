@@ -23,6 +23,12 @@ import (
 // l'ordre d'exécution.
 func dnsThreatReset(t *testing.T) {
 	t.Helper()
+	// N°362 : sans clé, URLhaus n'est plus un défaut — les tests historiques
+	// ÉPINGLENT les deux flux d'origine (les tests du défaut lui-même
+	// re-posent l'env explicitement).
+	t.Setenv("DNS_SHIELD_THREAT_FEEDS", "https://urlhaus.abuse.ch/downloads/text/,https://openphish.com/feed.txt")
+	t.Setenv("URLHAUS_AUTH_KEY", "")
+	t.Setenv("URLHAUS_EXPORT_URL", "")
 	dnsshield.SetThreatSet(nil, time.Time{})
 	old := dnsThreatFetchFn
 	dnsThreatLastMu.Lock()
@@ -117,6 +123,9 @@ func TestDnsThreatsSweepAllFailKeepsOld(t *testing.T) {
 	dnsThreatReset(t)
 	urlhaus := "https://urlhaus.abuse.ch/downloads/text/"
 	openphish := "https://openphish.com/feed.txt"
+	// N°362 : le défaut n'inclut plus URLhaus sans clé — le test ÉPINGLE les
+	// deux flux pour rester indépendant des défauts.
+	t.Setenv("DNS_SHIELD_THREAT_FEEDS", urlhaus+","+openphish)
 	dnsThreatStub(t, map[string]string{
 		urlhaus:   "https://malware.example/a\n",
 		openphish: "https://phish.example/x\n",
@@ -214,5 +223,56 @@ func TestDnsThreatsFeedLineGarbageTolerated(t *testing.T) {
 	}
 	if !strings.Contains("phish.example", "phish") {
 		t.Fatal("sanity")
+	}
+}
+
+// N°362 — URLhaus ferme ses exports texte (410) depuis le 21/10/2026 : sans
+// clé, seul OpenPhish est un défaut ; avec URLHAUS_AUTH_KEY, l'export
+// authentifié rejoint les défauts et la clé ne JAMAIS paraît dans un journal.
+func TestDnsThreatFeedsURLhausKey(t *testing.T) {
+	t.Setenv("DNS_SHIELD_THREAT_FEEDS", "")
+	t.Setenv("URLHAUS_AUTH_KEY", "")
+	t.Setenv("URLHAUS_EXPORT_URL", "")
+	if f := dnsThreatFeeds(); len(f) != 1 || f[0] != "https://openphish.com/feed.txt" {
+		t.Fatalf("sans clé : OpenPhish seul attendu, got %v", f)
+	}
+	t.Setenv("URLHAUS_AUTH_KEY", "cle-secrete")
+	f := dnsThreatFeeds()
+	if len(f) != 2 || f[0] != "https://urlhaus-api.abuse.ch/v2/files/exports/cle-secrete/recent.csv" {
+		t.Fatalf("avec clé : export authentifié en tête attendu, got %v", f)
+	}
+	if lbl := dnsFeedLabel(f[0]); strings.Contains(lbl, "cle-secrete") || !strings.Contains(lbl, "***") {
+		t.Fatalf("la clé doit être masquée dans les journaux, got %q", lbl)
+	}
+	t.Setenv("URLHAUS_EXPORT_URL", "https://export.example/perso.csv")
+	if f := dnsThreatFeeds(); f[0] != "https://export.example/perso.csv" {
+		t.Fatalf("URLHAUS_EXPORT_URL doit remplacer l'URL entière, got %v", f)
+	}
+}
+
+// Le statut HTTP est dit honnêtement (fini l'« unexpected EOF » pour un 410)
+// et un flux qui tousse UNE fois est repris.
+func TestDnsThreatFetchStatusHonestAndRetry(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer srv.Close()
+	_, err := dnsThreatFetchOnce(srv.URL)
+	if err == nil || !strings.Contains(err.Error(), "statut HTTP 410") {
+		t.Fatalf("statut HTTP 410 attendu dans l'erreur, got %v", err)
+	}
+	calls := 0
+	srv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = w.Write([]byte("https://malware.example/a\n"))
+	}))
+	defer srv2.Close()
+	body, err := dnsThreatFetchHTTP(srv2.URL)
+	if err != nil || calls != 2 || !strings.Contains(string(body), "malware.example") {
+		t.Fatalf("reprise attendue au 2e essai, got calls=%d err=%v", calls, err)
 	}
 }

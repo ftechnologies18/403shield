@@ -58,6 +58,11 @@ const (
 	DnsProfileBlocked = "blocked"
 )
 
+// ValidDnsProfileStatus — statut connu (active | blocked).
+func ValidDnsProfileStatus(s string) bool {
+	return s == DnsProfileActive || s == DnsProfileBlocked
+}
+
 // Limites produit du MVP (défense en profondeur : le handler valide, le
 // modèle re-valide — une donnée avariée ne traverse jamais le store).
 const (
@@ -125,10 +130,14 @@ type DnsEvent struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// Actions d'événement.
+// Actions d'événement. N°360 — « lookalike » : le Bouclier Argent Mobile a
+// bloqué un domaine usurpant une marque d'argent mobile (banque, opérateur) :
+// le journal du parent distingue le DANGER (tentative d'hameçonnage) du
+// simple confort (publicité adulte, jeux).
 const (
-	DnsEventBlocked = "blocked"
-	DnsEventCurfew  = "curfew"
+	DnsEventBlocked   = "blocked"
+	DnsEventCurfew    = "curfew"
+	DnsEventLookalike = "lookalike"
 )
 
 // NewDnsProfilePublicID — 16 hex aléatoires (crypto/rand) : l'identifiant

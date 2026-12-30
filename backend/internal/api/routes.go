@@ -358,6 +358,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /api/public/dns/order", a.handlePublicDnsOrderCreate)
 	mux.HandleFunc("GET /api/public/dns/order/{ref}", a.handlePublicDnsOrderStatus)
 	mux.HandleFunc("POST /api/public/dns/recover", a.handlePublicDnsRecover)
+	// N°363 — transparence publique (comptages anonymes, jamais un domaine).
+	mux.HandleFunc("GET /api/public/dns/stats", a.handlePublicDnsStats)
 	// N°313 — module TUNNEL (Programme Tunnel, phase 1 : fondations de la
 	// console séparée, D-T2/D-T3) : auth passwordless par code e-mail
 	// (DEUX routes publiques — whitelist middleware.go + quotas IP dédiés
@@ -403,6 +405,9 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/dnsshield/profiles/{id}", a.handleDnsShieldProfileUpdate)
 	mux.HandleFunc("DELETE /api/dnsshield/profiles/{id}", a.handleDnsShieldProfileDelete)
 	mux.HandleFunc("GET /api/dnsshield/profiles/{id}/events", a.handleDnsShieldProfileEvents)
+	// N°363 — cycle de vie (suspension par le propriétaire) et rapport agrégé.
+	mux.HandleFunc("POST /api/dnsshield/profiles/{id}/status", a.handleDnsShieldProfileStatus)
+	mux.HandleFunc("GET /api/dnsshield/profiles/{id}/report", a.handleDnsShieldProfileReport)
 	// N°346 — liaisons « toute la maison » (résolveur UDP/53) + sonde de ligne.
 	mux.HandleFunc("GET /api/dnsshield/home", a.handleDnsHomeList)
 	mux.HandleFunc("POST /api/dnsshield/home", a.handleDnsHomeClaim)
@@ -615,6 +620,9 @@ func (a *API) Handler() http.Handler {
 	// doublées dans les handlers (isPlatformAdmin — discipline /api/admin/*).
 	mux.HandleFunc("GET /api/admin/dns/orders", a.requireRole(3, a.handlePlatformDnsOrders))
 	mux.HandleFunc("POST /api/admin/dns/orders/{id}/resolve", a.requireRole(3, a.handlePlatformDnsOrderResolve))
+	// N°363 — vue d'exploitation des profils + suspension par la plateforme.
+	mux.HandleFunc("GET /api/admin/dnsshield/profiles", a.requireRole(3, a.handleAdminDnsProfiles))
+	mux.HandleFunc("POST /api/admin/dnsshield/profiles/{id}/status", a.requireRole(3, a.handleAdminDnsProfileStatus))
 	mux.HandleFunc("POST /api/webhooks/wave", a.handleWaveWebhook)
 	// webhook d'encaissement GeniusPay (public, authentifié par signature HMAC).
 	mux.HandleFunc("POST /api/webhooks/geniuspay", a.handleGeniusPayWebhook)

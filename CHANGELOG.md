@@ -10,6 +10,140 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-30 — N°365 — **CONSOLE /dns : QR CODE D'INSTALLATION, PARTAGE WHATSAPP ET GUIDE WINDOWS NATIF — l'onboarding d'un appareil devient un geste (flasher), le guide Windows « à venir » depuis N°345 est livré**
+
+### Ce qui change pour l'utilisateur
+- **Bloc « Envoyer sur un autre appareil »** en tête de la modale d'installation (tous onglets) : un
+  **QR code** (`qrcode.react`, déjà dans les dépendances) encode le profil Apple (`.mobileconfig`) ou
+  l'URL DoH — l'iPhone de la maison installe le profil en visant le code ; un bouton
+  **« Partager sur WhatsApp »** (`wa.me` avec texte prérempli : profil Apple, hôte DoT Android, URL
+  DoH, lien console) envoie la configuration sur le téléphone d'un parent ou d'un enfant — aucun
+  compte WhatsApp Business requis, aucun envoi serveur.
+- **Guide Windows 11 natif (avancé)** : `EnableAutoDoh=2` (registre Dnscache), modèle DoH par
+  stratégie « Configurer la résolution de noms DNS sur HTTPS » (IP du résolveur + URL DoH du profil),
+  DNS manuel sur la carte. **Honnêteté produit conservée** : le guide n'a pas été vérifié sur une
+  machine Windows de test, il dépend de la version (22H2+) et de la langue ; le navigateur reste la
+  méthode recommandée ; retour arrière documenté (stratégie désactivée, `EnableAutoDoh=0`, DNS auto).
+- Journal : l'action **« lookalike »** s'affiche « Usurpation (argent mobile) » en ambre, distincte du
+  « Bloqué » rouge et du « Couvre-feu » gris.
+
+### Contrôle
+- `tsc --noEmit` et `eslint` verts sur `tunnel-console` (page 2 500 lignes, 354 paquets installés).
+- Le QR ne contient QUE l'URL publique du profil (identifiant d'acheminement, pas un secret — doctrine
+  N°339 inchangée).
+
+## 2026-12-30 — N°364 — **MISE EN SERVICE PRODUCTION DU BOUCLIER DNS : DoT :853 et UDP/53+TCP/53 EN ÉCOUTE SUR vm1, certificat joker P-384, enregistrements Cloudflare recentrés, secrets GitHub ORACLE_HOST/SSH_KEY/USER rafraîchis, timer de renouvellement**
+
+### Le constat (surveillance 3×/jour du 30/12)
+- Le produit était livré en code (N°339→349) mais **jamais mis en service** sur la VM actuelle :
+  journal du 29/12 — « N°345 DoT : désactivé (certificat illisible) », « N°346 UDP53 : bind:
+  permission denied ». Seul DoH (HTTPS via Caddy) servait.
+- Causes : `*.dns.403shield.ftci.fr` pointait encore vers l'ancienne IP (84.235.228.160) ; ni
+  certificat ni drop-in `AmbientCapabilities` sur la VM ; les workflows `ops-dns-*` ciblaient
+  l'instance `Ftechci` (ère A1) avec un repli sur une **A1.Flex RUNNING** — c'est-à-dire la VM de la
+  chasse ; les secrets `ORACLE_HOST` et `ORACLE_SSH_KEY` dataient de l'ancienne VM (le déploiement CI
+  ne pouvait plus fonctionner — d'où le SFTP du 28/12).
+
+### Les gestes (tous vérifiés par preuve publique depuis le runner GitHub)
+- **Workflows** : cible `vm1-403shield` (nom historique accepté), **garde croisée** IP publique
+  découverte ≠ `ORACLE_HOST` = abandon AVANT mutation, **plus aucun repli A1.Flex** ; `getent` toléré
+  sous `pipefail` ; installation acme.sh robuste (la VM n'a PAS de crontab : `get.acme.sh` refuse —
+  clone + `--force`, contrôle de présence) ; clé du joker en **P-384** (acme.sh ≥ 3.1.9 refuse
+  ec-256) ; `deploy-oracle` préserve désormais aussi les variables `WORKER_*` du planificateur de
+  sauvegarde (l'intervalle 12 h réglé le 29/12 ne sera plus effacé par un déploiement).
+- **Secrets GitHub** mis à jour par l'API (libsodium) : `ORACLE_HOST=129.151.248.99`,
+  `ORACLE_SSH_KEY` = clé d'admin actuelle, `ORACLE_USER=ubuntu` — le chemin de déploiement CI est
+  réparé.
+- **Provisionnement** `ops-dns-dot` (run 527706… : succès, 123 s) : enregistrements Cloudflare A
+  `dns.403shield.ftci.fr` et `*.dns.403shield.ftci.fr` → 129.151.248.99 (DNS-only), iptables 853,
+  certificat joker Let's Encrypt (défi DNS-01) installé root:mikcloud 640 dans
+  `/var/lib/mikcloud/dns-tls/`, drop-in `AmbientCapabilities=CAP_NET_BIND_SERVICE`, redémarrage,
+  **preuve réelle** : TLS public validé (SAN joker), sonde hôte nu → REFUSED.
+- **Provisionnement** `ops-dns-udp53` (succès, 82 s) : SL UDP/53 + TCP/53, iptables, stub
+  systemd-resolved ôté (resolv.conf repointé), `DNS_UDP53_RESOLVER_IP=129.151.248.99`, **preuve
+  réelle** UDP et TCP → REFUSED (pas un open resolver).
+- **Timer systemd `acme-sh-renew.timer`** (quotidien, `acme.sh --cron`) : pas de cron sur la VM —
+  le renouvellement ~60 j est garanti sans paquet supplémentaire.
+- Vérification indépendante depuis vm2 : TCP 853/53 ouverts, `openssl s_client` CN
+  `dns.403shield.ftci.fr` verify OK, `dig @129.151.248.99` → REFUSED.
+
+### Boutique TOURACO ouverte (geste de l'exploitant, N°347)
+- `platform_public_dns_shop=true` sur `acc-main` via `PUT /api/admin/platform/settings` (le store
+  Go est la source de vérité — jamais un UPDATE SQL direct) ; l'API publique répond
+  `enabled: true`, plans Mensuel 1 000 F (Wave 1 150 / carte 1 175) et Annuel 10 000 F, paiement en
+  ligne actif. Les 8 tenants restent fermés (marque blanche : jalon suivant).
+
+## 2026-12-30 — N°363 — **CYCLE DE VIE, RAPPORT ET TRANSPARENCE : suspension de profil (propriétaire ET plateforme), rapport d'activité agrégé, statistiques publiques anonymes — le statut « blocked » du modèle N°339 avait enfin ses routes**
+
+- **`POST /api/dnsshield/profiles/{id}/status`** (JWT tunnel, propriétaire) : un téléphone perdu se
+  suspend SANS perdre règles, journal ni liaisons ; un profil suspendu cesse d'être servi par les trois
+  canaux (DoH 404, DoT/UDP53 REFUSED) — l'appareil retombe sur son DNS système.
+- **`GET /api/admin/dnsshield/profiles?q=`** et **`POST /api/admin/dnsshield/profiles/{id}/status`**
+  (rôle 3) : vue d'exploitation (e-mail propriétaire, niveau, statut, nombre d'événements, filtre
+  texte) et geste d'abus. `model.ValidDnsProfileStatus` valide `active|blocked` aux deux entrées.
+- **`GET /api/dnsshield/profiles/{id}/report?days=7|30|90`** : totaux par action (bloqué, couvre-feu,
+  usurpation), 20 domaines les plus bloqués, blocages par jour — la matière du « rapport de vigilance »
+  d'une école, d'une PME ou d'un parent. Pur (`dnsProfileReport`), testé.
+- **`GET /api/public/dns/stats`** (public, limité, cacheable) : profils actifs, blocages 30 j par
+  action, domaines distinctes, tailles des agrégats (menaces, adulte, jeux), état du cache et des trois
+  canaux — **aucune adresse, aucun domaine individuel** (doctrine « aucun faux chiffre »).
+- Console : boutons **Rapport** et **Suspendre/Réactiver** sur chaque carte profil, modale rapport
+  (compteurs, histogramme 30 jours, top domaines, alerte usurpation).
+
+## 2026-12-30 — N°362 — **FLUX DE MENACES : URLHAUS A FERMÉ SES EXPORTS TEXTE (HTTP 410 DEPUIS LE 21/10/2026) — statut HTTP dit honnêtement, reprise en 3 tentatives, export authentifié dès qu'une clé gratuite est posée**
+
+- Le « unexpected EOF » des journaux était un **410 Gone masqué** : abuse.ch exige une Auth-Key
+  (gratuite, auth.abuse.ch) pour ses exports. Sans clé, le défaut est **OpenPhish seul** (≈ 230
+  domaines communautaires) ; avec `URLHAUS_AUTH_KEY`, l'export CSV authentifié
+  (`https://urlhaus-api.abuse.ch/v2/files/exports/<clé>/recent.csv`, `URLHAUS_EXPORT_URL` remplace
+  l'URL entière si l'éditeur la déplace) rejoint les défauts. **La clé ne paraît jamais dans un
+  journal** (`dnsFeedLabel`).
+- `dnsThreatFetchHTTP` : 3 tentatives espacées 2 s / 4 s ; `dnsThreatFetchOnce` signale
+  `statut HTTP <code>` au lieu d'un EOF trompeur. Tests : défaut sans/avec clé, masque de la clé,
+  410 honnête, reprise au 2e essai ; les tests historiques ÉPINGLENT les deux flux d'origine.
+- **Action exploitant recommandée** : créer la clé gratuite et poser `URLHAUS_AUTH_KEY` dans
+  `/etc/mikcloud/mikcloud.env` (variable préservée par `deploy-oracle`), puis redémarrer mikcloud.
+
+## 2026-12-30 — N°361 — **CACHE RÉSOLVEUR : la réponse amont est servie de mémoire tant que son TTL le permet — moins de latence sur un lien 3G cher, moins de dépendance aux anycast**
+
+- Un cache de processus partagé par DoH, DoT et UDP/53 (`ForwardCached`, appelé par les trois
+  canaux à la place de `Forward`). **Ne cache que des réponses positives et complètes** : QR=1,
+  RCODE 0, ≥ 1 réponse, pas de TC ; TTL = minimum des enregistrements de la section ANSWER (OPT
+  ignoré), borné [30 s ; 6 h] ; ID de transaction toujours réécrit pour le client ; clé = nom +
+  type + RD + présence EDNS ; 10 000 entrées, réponse ≤ 4 Ko, éviction paresseuse des périmées puis
+  refus de cache (jamais de débordement mémoire sur une VM de 1 Go) ; erreurs amont JAMAIS cachées ;
+  question incompréhensible → forward pur (fail-open).
+- `CacheStats()` alimente les statistiques publiques (N°363). Tests : hit/miss, réécriture d'ID,
+  copie indépendante, EDNS, péremption, plancher/plafond TTL, négatifs, capacité, taille.
+
+## 2026-12-30 — N°360 — **BOUCLIER ARGENT MOBILE : le résolveur bloque AVANT CHARGEMENT les domaines qui usurpent Orange Money, MTN MoMo, Moov Money, Wave, Ecobank, NSIA, Coris, BICICI, Western Union, MoneyGram, WorldRemit, PayPal — l'action d'événement « lookalike » dit le danger au parent**
+
+- `dnsshield/LookalikeBrand` (PUR) : domaine enregistrable et label extraits (suffixes publics
+  naïfs) ; domaine officiel connu → sain ; sinon (A) marque exacte sur un suffixe abusé (.xyz .top
+  .tk .icu .click .live…) ou marque + 1-3 chiffres ; (B) marque + **mot sensible** du lexique de
+  l'arnaque (money, paiement, verify, secure, compte, wallet, otp, recharge, transfert, debloc…) ;
+  (C) **une édition d'écart sur un jeton long (≥ 8)** (« orangemonney ») ou **confusable exact**
+  (« 0rangemoney », « m0ov », « wav3 »).
+- Cadrage des faux positifs : « orange » est un fruit, « wave » un mot anglais — `oranges.com`,
+  `orangefruit.com`, `waveapps.com`, `wavehouse.com` restent sains ; la liste des domaines
+  officiels est volontairement généreuse (un excès est inoffensif, une omission expose).
+- Actif aux niveaux `threats` ET `family` (c'est une menace, pas un confort) ; l'allowlist dépasse
+  tout (ordre figé N°339). `DecideDetailed` retourne la cause ; `dnsBlockAction` journalise
+  `lookalike` pour ce motif. 17 cas positifs / 25 sains testés.
+
+## 2026-12-30 — N°359 — **CATÉGORIES VIVANTES « ADULTE » ET « JEUX D'ARGENT » : les graines de N°339 (12 et 8 noms) deviennent ~76 000 et ~7 000 domaines reconstruits des listes communautaires — sans changer le périmètre (la publicité n'est PAS bloquée)**
+
+- `dnsshield/categories.go` : agrégats en mémoire par substitution atomique (patron N°343),
+  `ParseHostsFeed` (format hosts ou un-domaine-par-ligne, IP et noms à un label écartés),
+  `SubtractDomains` (PUR) ; `CategoryListed` matche par égalité ou suffixe parent, exactement
+  `ThreatListed`. Fail-open : un flux injoignable ne vide JAMAIS la catégorie publiée.
+- `api/dns_categories_sweep.go` : au démarrage puis toutes les 12 h — les alternates StevenBlack
+  (porn, gambling) sont « base + catégorie » : la **base** (publicité/traceurs, ~85 000 noms) est
+  téléchargée une fois et **soustraite** des deux alternates ; les trois URL sont remplaçables
+  (`DNS_SHIELD_ADULT_FEEDS`, `DNS_SHIELD_GAMBLING_FEEDS`, `DNS_SHIELD_BASE_FEEDS`). Mesure en
+  production au déploiement : adulte 76 461, jeux 7 090, base 85 524, en 1,6 s.
+- Moteur : `family` consulte graines + agrégats vivants ; `threats` et `off` ne changent pas.
+
 ## 2026-12-02 — N°357 — **AFFINAGE DU CORRECTIF N°356 (3 états) : « exit 0 + sortie vide » = liste VIDE = N=0 DÉFINITIF — la chasse doit pouvoir TIRER sur tenancy vide, sinon elle ne pourrait plus jamais capturer ; seul exit ≠ 0 (erreur API) reste INDÉTERMINÉ**
 
 ### Le sur-corrige détecté et éliminé

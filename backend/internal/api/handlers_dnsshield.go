@@ -592,10 +592,10 @@ func (a *API) handleDnsQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	verdict := dnsshield.Decide(&profile, q.Name, time.Now().UTC())
+	verdict, why := dnsshield.DecideDetailed(&profile, q.Name, time.Now().UTC())
 	switch verdict {
 	case dnsshield.VerdictBlock:
-		a.dnsLogEvent(profile.ID, q.Name, model.DnsEventBlocked)
+		a.dnsLogEvent(profile.ID, q.Name, dnsBlockAction(why))
 		w.Header().Set("Content-Type", "application/dns-message")
 		w.Header().Set("Cache-Control", "max-age=60")
 		w.WriteHeader(http.StatusOK)
@@ -610,11 +610,21 @@ func (a *API) handleDnsQuery(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// dnsBlockAction — l'action d'événement selon la cause du blocage (N°360 :
+// l'usurpation d'une marque d'argent mobile se journalise « lookalike » — un
+// signal de danger que le parent doit distinguer du blocage de confort).
+func dnsBlockAction(why string) string {
+	if why == dnsshield.ReasonLookalike {
+		return model.DnsEventLookalike
+	}
+	return model.DnsEventBlocked
+}
+
 // dnsForward — passage upstream + réponse 502 honnête sur échec (le client
 // retombe sur son DNS système : un filtre en panne ne coupe pas Internet,
 // il s'efface).
 func (a *API) dnsForward(w http.ResponseWriter, msg []byte) {
-	resp, err := dnsshield.Forward(msg)
+	resp, err := dnsshield.ForwardCached(msg)
 	if err != nil {
 		writeErrCode(w, http.StatusBadGateway, "dns_upstream_failed",
 			"Résolution impossible — réessayez", nil)

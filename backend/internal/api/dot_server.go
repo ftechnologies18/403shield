@@ -345,7 +345,7 @@ func (a *API) dotAnswer(profile *model.DnsProfile, msg []byte, bare bool) []byte
 	q, perr := dnsshield.ParseQuery(msg)
 	if perr != nil {
 		// Fail-open : message incompréhensible → forward tel quel.
-		if resp, err := dnsshield.Forward(msg); err == nil {
+		if resp, err := dnsshield.ForwardCached(msg); err == nil {
 			return resp
 		}
 		return nil
@@ -353,15 +353,16 @@ func (a *API) dotAnswer(profile *model.DnsProfile, msg []byte, bare bool) []byte
 	if bare {
 		return dnsshield.BuildRefused(q)
 	}
-	switch dnsshield.Decide(profile, q.Name, time.Now().UTC()) {
+	verdict, why := dnsshield.DecideDetailed(profile, q.Name, time.Now().UTC())
+	switch verdict {
 	case dnsshield.VerdictBlock:
-		a.dnsLogEvent(profile.ID, q.Name, model.DnsEventBlocked)
+		a.dnsLogEvent(profile.ID, q.Name, dnsBlockAction(why))
 		return dnsshield.BuildBlocked(q)
 	case dnsshield.VerdictCurfew:
 		a.dnsLogEvent(profile.ID, q.Name, model.DnsEventCurfew)
 		return dnsshield.BuildRefused(q)
 	default:
-		if resp, err := dnsshield.Forward(msg); err == nil {
+		if resp, err := dnsshield.ForwardCached(msg); err == nil {
 			return resp
 		}
 		// Amont mort : fermeture honnête — l'appareil retombe sur son DNS

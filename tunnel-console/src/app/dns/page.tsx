@@ -41,6 +41,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Ban,
+  BarChart3,
   Bird,
   CalendarClock,
   Check,
@@ -55,15 +56,19 @@ import {
   LogOut,
   MapPin,
   MonitorSmartphone,
+  Pause,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Router as RouterIcon,
+  ShieldAlert,
   ShieldCheck,
   Smartphone,
   Trash2,
   X,
 } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import {
   clearToken,
   dnsHomeClaim,
@@ -77,10 +82,13 @@ import {
   dnsProfileEvents,
   dnsProfileUpdate,
   fetchPublicDnsOffers,
+  dnsProfileReport,
+  dnsProfileStatus,
   fetchPublicDnsOrderStatus,
   getToken,
   tunnelDnsRenew,
   type DnsEventsResponse,
+  type DnsReport,
   type DnsHomeResponse,
   type DnsMeResponse,
   type DnsProfile,
@@ -291,6 +299,8 @@ export default function DnsPage() {
   const [eventsFor, setEventsFor] = useState<DnsProfile | null>(null);
   const [events, setEvents] = useState<DnsEventsResponse | null>(null);
   const [eventsLoading, setEventsLoading] = useState(false);
+  const [reportFor, setReportFor] = useState<DnsProfile | null>(null);
+  const [report, setReport] = useState<DnsReport | null>(null);
   const eventsHeadRef = useRef<HTMLHeadingElement | null>(null);
 
   // N°346 — TOUTE LA MAISON : liaisons IP→profil + sonde de ligne.
@@ -546,6 +556,34 @@ export default function DnsPage() {
       setError(err instanceof Error ? err.message : "Suppression impossible");
     } finally {
       setBusy("");
+    }
+  };
+
+  const toggleStatus = async (p: DnsProfile) => {
+    const token = getToken();
+    if (!token) return;
+    const suspend = p.status !== "blocked";
+    if (suspend && !window.confirm(`Suspendre « ${p.name} » ? Les appareils configurés avec ce profil ne seront plus filtrés (ils retomberont sur leur DNS habituel) jusqu'à la réactivation.`)) return;
+    setBusy(p.id);
+    try {
+      await dnsProfileStatus(token, p.id, suspend ? "blocked" : "active");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Action impossible");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const openReport = async (p: DnsProfile) => {
+    const token = getToken();
+    if (!token) return;
+    setReportFor(p);
+    setReport(null);
+    try {
+      setReport(await dnsProfileReport(token, p.id, 30));
+    } catch {
+      setReport(null);
     }
   };
 
@@ -1166,6 +1204,24 @@ export default function DnsPage() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => void openReport(p)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-semibold text-slate-600 transition hover:border-emerald-300 hover:text-emerald-700"
+                    >
+                      <BarChart3 className="h-4 w-4" />
+                      Rapport
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void toggleStatus(p)}
+                      disabled={busy === p.id}
+                      aria-label={(p.status === "blocked" ? "Réactiver " : "Suspendre ") + p.name}
+                      title={p.status === "blocked" ? "Réactiver ce profil" : "Suspendre ce profil (appareil perdu)"}
+                      className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-500 transition hover:border-amber-300 hover:text-amber-700 disabled:opacity-50"
+                    >
+                      {p.status === "blocked" ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEdit(p)}
                       aria-label={"Modifier " + p.name}
                       className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 text-slate-500 transition hover:border-emerald-300 hover:text-emerald-700"
@@ -1678,6 +1734,42 @@ export default function DnsPage() {
               </div>
             </div>
 
+            <div className="mx-5 mt-4 rounded-2xl border border-emerald-100 bg-emerald-50/60 px-4 py-3 sm:mx-7">
+              <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">Envoyer sur un autre appareil</p>
+              <div className="mt-2 flex flex-wrap items-center gap-4">
+                <div className="rounded-xl bg-white p-2 shadow-sm" aria-label="QR code du profil">
+                  <QRCodeSVG value={installFor.appleDohUrl ?? installFor.setupUrl ?? ""} size={96} bgColor="#ffffff" fgColor="#064e3b" level="M" />
+                </div>
+                <div className="min-w-[220px] flex-1 text-sm leading-relaxed text-slate-600">
+                  <p>
+                    <strong className="text-slate-800">iPhone / iPad :</strong> ouvrez l&apos;appareil photo, visez le code — le profil
+                    s&apos;installe en deux gestes. <strong className="text-slate-800">Android :</strong> onglet Android ci-dessous (DNS privé).
+                  </p>
+                  <a
+                    href={
+                      "https://wa.me/?text=" +
+                      encodeURIComponent(
+                        `TOURACO — Bouclier DNS pour « ${installFor.name} »
+` +
+                          `iPhone/iPad (profil) : ${installFor.appleDohUrl ?? installFor.setupUrl ?? ""}
+` +
+                          `Android (Paramètres › Réseau › DNS privé) : ${installFor.dotHostname ?? ""}
+` +
+                          `Navigateur (DoH) : ${installFor.setupUrl ?? ""}
+` +
+                          `Console : https://console.403shield.ftci.fr/dns`,
+                      )
+                    }
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" /> Partager sur WhatsApp
+                  </a>
+                </div>
+              </div>
+            </div>
+
             <div className="px-5 py-5 sm:px-7">
               {systeme === "android" ? (
                 <div className="grid gap-4">
@@ -1833,15 +1925,27 @@ export default function DnsPage() {
                       <strong>Navigateurs</strong>) — deux minutes, aucun outil.
                     </Step>
                     <Step n={2}>
-                      Windows 11 gère aussi le DNS chiffré <strong>au niveau système</strong>
-                      (Réglages → Réseau → DNS) — l&apos;inscription d&apos;un résolveur personnalisé
-                      se fait par PowerShell avec l&apos;adresse IP du serveur : le pas-à-pas arrive
-                      avec le jalon routeurs.
+                      <strong>Windows 11 — tout l&apos;appareil (avancé) :</strong> ouvrez{" "}
+                      <span className="font-mono">regedit</span> et créez la valeur DWORD{" "}
+                      <span className="font-mono">EnableAutoDoh</span> = <span className="font-mono">2</span> sous{" "}
+                      <span className="font-mono">HKLM\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters</span>.
+                    </Step>
+                    <Step n={3}>
+                      <span className="font-mono">gpedit.msc</span> → Configuration ordinateur → Modèles d&apos;administration →
+                      Réseau → Client DNS → <strong>Configurer la résolution de noms DNS sur HTTPS (DoH)</strong> → Activé →
+                      « Utiliser le modèle DoH » avec le serveur <span className="font-mono">{resolverIp || "<IP du résolveur>"}</span> et le
+                      modèle <span className="font-mono">{installFor.setupUrl ?? ""}</span>.
+                    </Step>
+                    <Step n={4}>
+                      Paramètres → Réseau et Internet → votre connexion → Attributions de serveur DNS → Manuel →
+                      IPv4 : DNS préféré <span className="font-mono">{resolverIp || "<IP du résolveur>"}</span>, DNS auxiliaire celui du FAI.
                     </Step>
                   </ol>
-                  <p className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs leading-relaxed text-slate-500">
-                    Honnêteté produit : nous ne livrons pas encore le guide natif Windows complet —
-                    le navigateur couvre l&apos;essentiel de l&apos;usage familial aujourd&apos;hui.
+                  <p className="rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800">
+                    Honnêteté produit : ce guide natif n&apos;a pas été vérifié sur une machine Windows de test —
+                    il dépend de la version (22H2+) et de la langue. Le navigateur (onglet Navigateurs) reste la
+                    méthode recommandée. Retour arrière : politique « Désactivé », <span className="font-mono">EnableAutoDoh</span> = 0,
+                    DNS « Automatique ».
                   </p>
                 </div>
               ) : null}
@@ -1967,10 +2071,16 @@ export default function DnsPage() {
                           "shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold " +
                           (e.action === "curfew"
                             ? "border-slate-300 bg-slate-100 text-slate-600"
-                            : "border-red-200 bg-red-50 text-red-600")
+                            : e.action === "lookalike"
+                              ? "border-amber-200 bg-amber-50 text-amber-700"
+                              : "border-red-200 bg-red-50 text-red-600")
                         }
                       >
-                        {e.action === "curfew" ? "Couvre-feu" : "Bloqué"}
+                        {e.action === "curfew"
+                          ? "Couvre-feu"
+                          : e.action === "lookalike"
+                            ? "Usurpation (argent mobile)"
+                            : "Bloqué"}
                       </span>
                     </li>
                   ))}
@@ -2252,6 +2362,93 @@ export default function DnsPage() {
           >
             <X className="inline h-3.5 w-3.5" aria-hidden />
           </button>
+        </div>
+      ) : null}
+      {/* ── Modale RAPPORT (N°363) : totaux, top domaines, jours ── */}
+      {reportFor ? (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 p-0 sm:items-center sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={"Rapport de " + reportFor.name}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setReportFor(null);
+          }}
+        >
+          <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-white shadow-2xl sm:rounded-3xl">
+            <div className="flex items-start justify-between gap-4 px-5 pt-5 sm:px-7">
+              <div>
+                <h3 className="text-lg font-bold tracking-tight text-slate-900">Rapport — {reportFor.name}</h3>
+                <p className="mt-0.5 text-xs text-slate-500">30 derniers jours · généré le {report ? formatTime(report.generatedAt) : "…"}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportFor(null)}
+                aria-label="Fermer"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            {!report ? (
+              <p className="px-5 py-10 text-center text-sm text-slate-500 sm:px-7">
+                <Loader2 className="mx-auto h-5 w-5 animate-spin" /> Rapport indisponible.
+              </p>
+            ) : (
+              <div className="grid gap-5 px-5 py-5 sm:px-7">
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <div className="rounded-2xl border border-slate-200 p-3 text-center">
+                    <p className="text-2xl font-bold text-slate-900">{report.total}</p>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Blocages</p>
+                  </div>
+                  <div className="rounded-2xl border border-red-200 bg-red-50/40 p-3 text-center">
+                    <p className="text-2xl font-bold text-red-600">{report.byAction["blocked"] ?? 0}</p>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Règles & catégories</p>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-3 text-center">
+                    <p className="text-2xl font-bold text-amber-700">{report.byAction["lookalike"] ?? 0}</p>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Usurpations</p>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 p-3 text-center">
+                    <p className="text-2xl font-bold text-slate-700">{report.byAction["curfew"] ?? 0}</p>
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Couvre-feux</p>
+                  </div>
+                </div>
+                {report.total > 0 ? (
+                  <div className="flex h-16 items-end gap-px" aria-label="Blocages par jour">
+                    {report.perDay.map((d) => {
+                      const max = Math.max(1, ...report.perDay.map((x) => x.count));
+                      return (
+                        <div key={d.day} title={`${d.day} : ${d.count}`} className="flex-1 rounded-t-sm bg-emerald-500/80" style={{ height: `${Math.max(4, (d.count / max) * 100)}%` }} />
+                      );
+                    })}
+                  </div>
+                ) : null}
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Domaines les plus bloqués</p>
+                  {report.topDomains.length === 0 ? (
+                    <p className="mt-2 text-sm text-slate-500">Aucun blocage sur la période.</p>
+                  ) : (
+                    <ul className="mt-2 grid gap-1.5">
+                      {report.topDomains.map((d) => (
+                        <li key={d.domain} className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-1.5 text-sm">
+                          <span className="truncate font-mono text-slate-800">{d.domain}</span>
+                          <span className="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-600">{d.count}×</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+                {(report.byAction["lookalike"] ?? 0) > 0 ? (
+                  <p className="rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-800">
+                    <ShieldAlert className="mr-1 inline h-3.5 w-3.5" />
+                    Une tentative d&apos;usurpation d&apos;une marque d&apos;argent mobile (banque, opérateur) a été bloquée :
+                    quelqu&apos;un a essayé d&apos;atteindre un site qui imite une marque de paiement. Parlez-en à l&apos;utilisateur de l&apos;appareil.
+                  </p>
+                ) : null}
+              </div>
+            )}
+          </div>
         </div>
       ) : null}
     </div>

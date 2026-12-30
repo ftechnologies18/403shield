@@ -29,6 +29,7 @@ package api
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -46,10 +47,10 @@ import (
 // phishing se joue au jour, pas à la minute).
 const dnsThreatsSweepInterval = 6 * time.Hour
 
-// dnsThreatsDefaultFeeds — les flux publics par défaut (l'env
-// DNS_SHIELD_THREAT_FEEDS, URLs séparées par virgules, peut les remplacer —
-// ex. l'édition payante temps réel d'OpenPhish si l'exploitant l'achète).
-const dnsThreatsDefaultFeeds = "https://urlhaus.abuse.ch/downloads/text/,https://openphish.com/feed.txt"
+// dnsThreatsDefaultFeeds — historique (avant N°362) : URLhaus texte + OpenPhish.
+// Conservé pour mémoire — la liste par défaut vit désormais dans
+// dnsThreatFeeds (URLhaus exige une Auth-Key depuis le 21/10/2026).
+const dnsThreatsDefaultFeeds = "https://openphish.com/feed.txt"
 
 // dnsThreatFetchTimeout / dnsThreatFetchLimit — bornes d'un téléchargement :
 // les flux font quelques Mo ; 30 s et 64 Mo laissent la place aux mauvais
@@ -74,10 +75,29 @@ var (
 )
 
 // dnsThreatFeeds — la liste des flux (env ou défauts).
+//
+// N°362 — URLhaus a fermé ses exports texte hérités le 21/10/2026 (HTTP 410,
+// « legacy file exports are no longer available » — la vraie cause de
+// l'« unexpected EOF » historique, le statut était masqué). Sans clé, le
+// défaut est OpenPhish seul ; avec une clé gratuite (auth.abuse.ch) posée
+// dans URLHAUS_AUTH_KEY, l'export authentifié (CSV, format
+// https://urlhaus-api.abuse.ch/v2/files/exports/<clé>/recent.csv —
+// URLHAUS_EXPORT_URL remplace l'URL entière si l'éditeur la déplace)
+// rejoint les défauts. La clé ne paraît JAMAIS dans un journal
+// (dnsFeedLabel).
 func dnsThreatFeeds() []string {
 	env := strings.TrimSpace(os.Getenv("DNS_SHIELD_THREAT_FEEDS"))
 	if env == "" {
-		env = dnsThreatsDefaultFeeds
+		feeds := []string{}
+		if key := urlhausAuthKey(); key != "" {
+			export := strings.TrimSpace(os.Getenv("URLHAUS_EXPORT_URL"))
+			if export == "" {
+				export = "https://urlhaus-api.abuse.ch/v2/files/exports/" + key + "/recent.csv"
+			}
+			feeds = append(feeds, export)
+		}
+		feeds = append(feeds, "https://openphish.com/feed.txt")
+		env = strings.Join(feeds, ",")
 	}
 	out := []string{}
 	for _, s := range strings.Split(env, ",") {
@@ -88,8 +108,41 @@ func dnsThreatFeeds() []string {
 	return out
 }
 
-// dnsThreatFetchHTTP — un GET borné par flux.
+// urlhausAuthKey — la clé abuse.ch (env), jamais journalisée.
+func urlhausAuthKey() string {
+	return strings.TrimSpace(os.Getenv("URLHAUS_AUTH_KEY"))
+}
+
+// dnsFeedLabel — une URL de flux journalisable : la clé URLhaus y est
+// remplacée par « *** ».
+func dnsFeedLabel(u string) string {
+	if key := urlhausAuthKey(); key != "" {
+		return strings.ReplaceAll(u, key, "***")
+	}
+	return u
+}
+
+// dnsThreatFetchHTTP — un GET borné par flux, AVEC REPRISE (3 tentatives,
+// espacées 2 s puis 4 s : un flux communautaire qui tousse une fois ne
+// vide pas la liste de menaces pour 6 h).
 func dnsThreatFetchHTTP(url string) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+		}
+		body, err := dnsThreatFetchOnce(url)
+		if err == nil {
+			return body, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+// dnsThreatFetchOnce — UNE tentative : le statut HTTP est dit HONNÊTEMENT
+// (plus jamais « unexpected EOF » pour un 410/429/500).
+func dnsThreatFetchOnce(url string) ([]byte, error) {
 	client := &http.Client{Timeout: dnsThreatFetchTimeout}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -102,7 +155,7 @@ func dnsThreatFetchHTTP(url string) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, io.ErrUnexpectedEOF
+		return nil, fmt.Errorf("statut HTTP %d", resp.StatusCode)
 	}
 	return io.ReadAll(io.LimitReader(resp.Body, dnsThreatFetchLimit))
 }
@@ -141,7 +194,7 @@ func (a *API) RunDnsThreatsSweep() {
 		body, err := dnsThreatFetchFn(u)
 		if err != nil {
 			failed = append(failed, u)
-			log.Printf("bouclier DNS menaces : flux injoignable (%s) : %v", u, err)
+			log.Printf("bouclier DNS menaces : flux injoignable (%s) : %v", dnsFeedLabel(u), err)
 			continue
 		}
 		for _, h := range dnsshield.ParseThreatFeed(bytes.NewReader(body)) {

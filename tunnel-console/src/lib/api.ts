@@ -770,6 +770,44 @@ export async function dnsProfileDelete(
   });
 }
 
+/** N°363 — suspendre (« blocked ») ou réactiver (« active ») un profil : un
+ * appareil perdu cesse d'être filtré SANS perdre règles, journal ni liaisons. */
+export async function dnsProfileStatus(
+  token: string,
+  id: string,
+  status: "active" | "blocked",
+): Promise<{ id: string; status: string }> {
+  return apiFetch<{ id: string; status: string }>(
+    `/api/dnsshield/profiles/${encodeURIComponent(id)}/status`,
+    { method: "POST", token, body: { status } },
+  );
+}
+
+/** N°363 — le rapport agrégé d'un profil (7, 30 ou 90 jours). */
+export interface DnsReport {
+  profileId: string;
+  name: string;
+  level: string;
+  status: string;
+  days: number;
+  total: number;
+  byAction: Record<string, number>;
+  topDomains: { domain: string; count: number }[];
+  perDay: { day: string; count: number }[];
+  generatedAt: string;
+}
+
+export async function dnsProfileReport(
+  token: string,
+  id: string,
+  days: 7 | 30 | 90 = 30,
+): Promise<DnsReport> {
+  return apiFetch<DnsReport>(
+    `/api/dnsshield/profiles/${encodeURIComponent(id)}/report?days=${days}`,
+    { token },
+  );
+}
+
 /** N°339 — les 100 derniers blocages du profil (rapport d'activité). */
 export async function dnsProfileEvents(
   token: string,
