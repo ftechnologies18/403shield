@@ -223,19 +223,29 @@ func (a *API) RunVpnPeerHealOnce() (healed, unhealed int, err error) {
 				r.WgServerPub = res.livret.ServerPub // la clé serveur a CHANGÉ avec la VM
 				r.WgEndpoint = res.livret.Endpoint
 				r.WgError = ""
-				// N°370 — un wg_setup déjà EN FILE (re-filé au boot par la goroutine
+				// N°370 — UN wg_setup À JOUR doit partir vers le routeur, dans
+				// tous les états : un cmd EN FILE (re-filé au boot par la goroutine
 				// concurrente AVANT que ce heal ne mette la clé à jour) porte les
-				// ANCIENNES valeurs : si la commande n'a pas encore quitté la file,
-				// son payload est réécrit avec la vérité à jour — sinon le routeur
-				// appliquerait l'ancienne clé serveur et le tunnel resterait muet.
-				if cmd := pendingCommandOfKind(db, r.ID, model.CmdWgSetup); cmd != nil && cmd.Status == "queued" {
-					if host, port, perr := parseEndpointWG(r.WgEndpoint); perr == nil &&
-						agent.ValidWgIPv4(r.WgIPv4) && agent.ValidWgKey(r.WgServerPub) && agent.ValidWgKey(r.WgPSK) {
-						cmd.Payload = agent.WgSetupPayloadFrom(r.WgServerPub, r.WgPSK, agent.WgIPv4WithPrefix(r.WgIPv4), host, port, wgAllowedSourcesLocked(db, r.AccountID))
-					}
+				// ANCIENNES valeurs — payload réécrit ; PAS de commande (l'inflight
+				// a péri avec l'ancienne VM, cf. cicatrice 19:56 — un cmd « sent »
+				// vers un endpoint mort bloque queueWgSetupRefreshLocked à jamais) —
+				// un wg_setup neuf est enfilé. Sans cela, un routeur pending_setup
+				// reste muet indéfiniment (sa conf pointe l'ancienne VM).
+				wgValsOK := func(host string, port int, perr error) bool {
+					return perr == nil && agent.ValidWgIPv4(r.WgIPv4) &&
+						agent.ValidWgKey(r.WgServerPub) && agent.ValidWgKey(r.WgPSK)
+				}
+				cmd := pendingCommandOfKind(db, r.ID, model.CmdWgSetup)
+				host, port, perr := parseEndpointWG(r.WgEndpoint)
+				switch {
+				case cmd == nil && wgValsOK(host, port, perr):
+					queueCommandLocked(db, r.AccountID, r.ID, model.CmdWgSetup,
+						agent.WgSetupPayloadFrom(r.WgServerPub, r.WgPSK, agent.WgIPv4WithPrefix(r.WgIPv4), host, port, wgAllowedSourcesLocked(db, r.AccountID)))
+					r.WgState = "pending_setup"
+				case cmd != nil && cmd.Status == "queued" && wgValsOK(host, port, perr):
+					cmd.Payload = agent.WgSetupPayloadFrom(r.WgServerPub, r.WgPSK, agent.WgIPv4WithPrefix(r.WgIPv4), host, port, wgAllowedSourcesLocked(db, r.AccountID))
 				}
 				a.logActivity(db, r.AccountID, "vpn", j.name+" : "+j.reason+" — wg_setup à jour (endpoint + clé serveur courants)")
-				a.queueWgSetupRefreshLocked(nil, db, r.AccountID, "cicatrisation : endpoint et clé serveur à jour après réembarquement")
 				healed++
 			}
 		}
@@ -249,6 +259,55 @@ func (a *API) RunVpnPeerHealOnce() (healed, unhealed int, err error) {
 			log.Printf("vpn heal : peer VM %s SANS registre cloud (orphan) — à retirer à la main (wg-peer.sh remove %s) si confirmé obsolète", name, name)
 		}
 	}
+
+	// ---- 6. Routeurs SANS commande wg_setup vivante (cicatrice du 30/12
+	// 20:02) : un peer présent sur le wg0 ne suffit pas — le ROUTEUR doit
+	// avoir reçu la vérité à jour. Un « pending_setup » sans commande en
+	// file/vol est un état ORPHELIN (le routeur attend un config qui ne
+	// viendra jamais : l'inflight est parti vers l'ancienne VM) ; un
+	// « active » dont l'endpoint diffère de la VM COURANTE (wg-mini /v1/
+	// status) pointe l'ancien monde. Dans les deux cas : wg_setup neuf avec
+	// les valeurs du registre (déjà à jour après l'import) — aucune
+	// traversée réseau, tout est en base. wg-mini muet → le passage est
+	// sauté (fail-open, retenté à l'heure suivante).
+	if st, serr := wgMiniStatusFn(); serr == nil && st.Endpoint != "" {
+		a.store.Lock()
+		db = a.store.Data()
+		nRefresh := 0
+		for i := range db.Routers {
+			r := &db.Routers[i]
+			if r.Mode != "agent" || r.WgPeerName == "" || r.WgPub == "" || r.WgIPv4 == "" || r.WgPSK == "" {
+				continue
+			}
+			if r.WgState != "active" && r.WgState != "pending_setup" {
+				continue
+			}
+			if pendingCommandOfKind(db, r.ID, model.CmdWgSetup) != nil {
+				continue // une commande vivante existe : la convergence suffit
+			}
+			host, port, perr := parseEndpointWG(r.WgEndpoint)
+			endpointStale := perr != nil || host != st.Endpoint || port != 51820
+			if r.WgState == "active" && !endpointStale {
+				continue // actif ET à jour : rien à faire
+			}
+			if !agent.ValidWgIPv4(r.WgIPv4) || !agent.ValidWgKey(r.WgServerPub) || !agent.ValidWgKey(r.WgPSK) {
+				continue // valeurs avariées : ne JAMAIS bloquer le geste (doctrine queueWgSetupRefreshLocked)
+			}
+			queueCommandLocked(db, r.AccountID, r.ID, model.CmdWgSetup,
+				agent.WgSetupPayloadFrom(r.WgServerPub, r.WgPSK, agent.WgIPv4WithPrefix(r.WgIPv4), st.Endpoint, 51820, wgAllowedSourcesLocked(db, r.AccountID)))
+			r.WgState = "pending_setup"
+			r.WgError = ""
+			nRefresh++
+			a.logActivity(db, r.AccountID, "router",
+				"Tunnel WireGuard re-livré sur «"+r.Name+"» (cicatrisation : endpoint "+st.Endpoint+" — application au prochain check-in, ≤ 45 s)")
+		}
+		a.store.Save()
+		a.store.Unlock()
+		if nRefresh > 0 {
+			log.Printf("vpn heal : %d routeur(s) sans commande vivante — wg_setup re-filé avec la vérité de la VM", nRefresh)
+		}
+	}
+
 	unhealed = len(irreparable)
 	for _, it := range irreparable {
 		log.Printf("vpn heal : %s irrécupérable — %s", it, "conf/clé absente du cloud : recréez le peer (la clé privée n'existe nulle part ailleurs)")
