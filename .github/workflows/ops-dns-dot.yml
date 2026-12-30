@@ -293,11 +293,31 @@ jobs:
           fi
 
           echo "── 4/6 certificat joker (acme.sh, défi DNS-01 Cloudflare) ──"
-          if [ ! -d /root/.acme.sh ]; then
-            curl -sS https://get.acme.sh | sh -s email=freelancetechnologies.ci@gmail.com >/dev/null 2>&1
-            echo "✓ acme.sh installé (cron de renouvellement posé par l'installateur)"
+          # N°364 — la VM mikcloud n'a PAS de crontab : l'installateur
+          # get.acme.sh refuse (« Pre-check failed, cannot install ») et le
+          # geste échouait en silence. Installation par clone + --force, et le
+          # renouvellement par TIMER systemd (pas de paquet cron à ajouter).
+          export HOME=/root
+          if [ ! -x /root/.acme.sh/acme.sh ]; then
+            rm -rf /root/.acme.sh
+            git clone -q --depth 1 https://github.com/acmesh-official/acme.sh.git /root/.acme.sh
+            (cd /root/.acme.sh && ./acme.sh --install --force --home /root/.acme.sh >/dev/null 2>&1 || true)
+          fi
+          [ -x /root/.acme.sh/acme.sh ] || { echo "✗ acme.sh absent après installation"; exit 1; }
+          echo "✓ acme.sh $(/root/.acme.sh/acme.sh --version 2>/dev/null | tail -1) en place"
+          if [ ! -f /etc/systemd/system/acme-sh-renew.timer ]; then
+            printf '%s\n' '[Unit]' 'Description=Renouvellement acme.sh (joker *.dns.403shield.ftci.fr) — N°364' \
+              'After=network-online.target' 'Wants=network-online.target' '[Service]' 'Type=oneshot' \
+              'Environment=HOME=/root' 'ExecStart=/root/.acme.sh/acme.sh --cron --home /root/.acme.sh' \
+              > /etc/systemd/system/acme-sh-renew.service
+            printf '%s\n' '[Unit]' 'Description=Renouvellement quotidien acme.sh (N°364 — pas de cron sur la VM)' \
+              '[Timer]' 'OnCalendar=daily' 'RandomizedDelaySec=1h' 'Persistent=true' '[Install]' \
+              'WantedBy=timers.target' > /etc/systemd/system/acme-sh-renew.timer
+            systemctl daemon-reload
+            systemctl enable --now acme-sh-renew.timer >/dev/null 2>&1
+            echo "✓ timer systemd de renouvellement posé (pas de cron sur la VM)"
           else
-            echo "✓ acme.sh déjà installé"
+            echo "✓ timer de renouvellement déjà posé"
           fi
           set -a; . /tmp/cf.env; set +a
           # idempotent : sans --force, acme.sh SAUTE l'émission si le cert
