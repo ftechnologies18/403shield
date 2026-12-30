@@ -47,7 +47,15 @@ name: ops-wg-mini-install
 # filtrées (la réponse /v1/add contient la conf privée — jamais imprimée).
 
 on:
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      goarch:
+        description: "Architecture de la VM (amd64 pour l'E2.Micro x86-64 ; défaut historique arm64 = ère A1)"
+        type: choice
+        default: "amd64"
+        options:
+          - amd64
+          - arm64
 
 concurrency:
   group: ops-wg-mini-install
@@ -68,11 +76,16 @@ jobs:
 
       - name: Build wg-mini (linux, statique, arch VM)
         env:
-          GOARCH: ${{ vars.ORACLE_GOARCH }}
+          # N°367 — l'entrée goarch PRIME la variable de dépôt ORACLE_GOARCH
+          # (restée arm64 de l'ère A1 — le PUT /actions/variables exige un
+          # jeton que le coffre n'a pas) ; amd64 par défaut : la VM de
+          # production est E2.Micro x86-64 depuis la migration.
+          GOARCH: ${{ inputs.goarch || vars.ORACLE_GOARCH || 'amd64' }}
         run: |
           cd deploy/oracle/wg-mini
-          GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /tmp/wg-mini-bin .
+          GOARCH="${GOARCH:-amd64}" CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "-s -w" -o /tmp/wg-mini-bin .
           file /tmp/wg-mini-bin
+          file /tmp/wg-mini-bin | grep -q "x86-64" || file /tmp/wg-mini-bin | grep -q "aarch64" || { echo "✗ binaire d'arch inconnue"; exit 1; }
 
       - name: Transferts vers la VM (binaire + unité + README)
         env:
