@@ -136,14 +136,18 @@ jobs:
             # VM par ops-dns-dot.yml / ops-dns-udp53.yml : Render ne les
             # connaît pas — un futur dégel du sync ne doit JAMAIS les effacer
             # (même garde que DATABASE_URL ci-dessus).
-            DNS_VARS=$(sudo grep -E "^(DNS_DOT_ADDR|DNS_DOT_ZONE|DNS_TLS_CERTFILE|DNS_TLS_KEYFILE|DNS_UDP53_ADDR|DNS_UDP53_RESOLVER_IP)=" /etc/mikcloud/mikcloud.env 2>/dev/null || true)
+            # N°358/364 — mêmes gardes pour le planificateur de sauvegarde
+            # (WORKER_CAP_BACKUP, intervalle, répertoire, préfixe) : posées sur
+            # la VM, absentes de Render — un re-déploiement ne doit JAMAIS les
+            # effacer (le 29/12, l'intervalle 12 h a été réglé sur la VM).
+            DNS_VARS=$(sudo grep -E "^(DNS_DOT_ADDR|DNS_DOT_ZONE|DNS_TLS_CERTFILE|DNS_TLS_KEYFILE|DNS_UDP53_ADDR|DNS_UDP53_RESOLVER_IP|WORKER_CAP_BACKUP|WORKER_BACKUP_INTERVAL_HOURS|WORKER_BACKUP_OUTPUT_DIR|WORKER_BACKUP_PREFIX)=" /etc/mikcloud/mikcloud.env 2>/dev/null || true)
             if [ -n "$DNS_VARS" ]; then
               printf "%s\n" "$DNS_VARS" | while IFS= read -r _l; do
                 _k=${_l%%=*}
                 sed -i "/^${_k}=/d" /tmp/mikcloud.env.new
                 printf "%s\n" "$_l" >> /tmp/mikcloud.env.new
               done
-              echo "N°345/346 : variables bouclier DNS préservées ($(printf "%s\n" "$DNS_VARS" | wc -l) lignes)"
+              echo "N°345/346/358 : variables bouclier DNS + sauvegarde préservées ($(printf "%s\n" "$DNS_VARS" | wc -l) lignes)"
             fi
             sudo install -o root -g mikcloud -m 640 /tmp/mikcloud.env.new /etc/mikcloud/mikcloud.env &&
             rm -f /tmp/mikcloud.env.new

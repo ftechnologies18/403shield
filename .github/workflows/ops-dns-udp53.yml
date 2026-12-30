@@ -123,16 +123,26 @@ jobs:
         run: |
           set -euo pipefail
           TEN="$OCI_TENANCY"
+          # N°364 — la cible est la VM mikcloud ACTUELLE (vm1-403shield, E2.Micro,
+          # PostgreSQL local). JAMAIS de repli sur une A1.Flex RUNNING : c'est la
+          # VM de la chasse A1 (soft-stoppée à la capture) — la toucher serait
+          # une catastrophe. Le nom historique « Ftechci » reste accepté.
           INST_ID="$(oci compute instance list --compartment-id "$TEN" --all \
-            --query "data[?\"display-name\"=='Ftechci' && \"lifecycle-state\"!='TERMINATED'].id | [0]" --raw-output 2>/dev/null || true)"
+            --query "data[?\"display-name\"=='vm1-403shield' && \"lifecycle-state\"!='TERMINATED'].id | [0]" --raw-output 2>/dev/null || true)"
           if [ -z "$INST_ID" ] || [ "$INST_ID" = "null" ]; then
             INST_ID="$(oci compute instance list --compartment-id "$TEN" --all \
-              --query "data[?\"lifecycle-state\"=='RUNNING' && shape=='VM.Standard.A1.Flex'].id | [0]" --raw-output)"
+              --query "data[?\"display-name\"=='Ftechci' && \"lifecycle-state\"!='TERMINATED'].id | [0]" --raw-output 2>/dev/null || true)"
           fi
-          [ -n "$INST_ID" ] && [ "$INST_ID" != "null" ] || { echo "✗ aucune instance cible"; exit 1; }
+          [ -n "$INST_ID" ] && [ "$INST_ID" != "null" ] || { echo "✗ aucune instance cible (vm1-403shield)"; exit 1; }
           VNIC_ID="$(oci compute instance list-vnics --instance-id "$INST_ID" --query 'data[0]."id"' --raw-output)"
+          # Garde croisée (N°364) : l'IP publique découverte doit être celle de
+          # la VM de déploiement (secret ORACLE_HOST, IP ou nom résolu) — un
+          # décalage = mauvaise cible, on abandonne AVANT toute mutation.
+          EXPECTED_IP="$(getent hosts "$ORACLE_HOST" 2>/dev/null | awk '{print $1}' | head -1)"
+          [ -n "$EXPECTED_IP" ] || EXPECTED_IP="$ORACLE_HOST"
           PUB_ADDR="$(oci compute instance list-vnics --instance-id "$INST_ID" --query 'data[0]."public-ip"' --raw-output)"
           [ -n "$PUB_ADDR" ] && [ "$PUB_ADDR" != "null" ] || { echo "✗ pas d'IP publique"; exit 1; }
+          [ "$PUB_ADDR" = "$EXPECTED_IP" ] || { echo "✗ cible incohérente : instance $PUB_ADDR ≠ ORACLE_HOST $EXPECTED_IP — ABANDON"; exit 1; }
           SUBNET_ID="$(oci network vnic get --vnic-id "$VNIC_ID" --query 'data."subnet-id"' --raw-output)"
           NSG_IDS="$(oci network vnic get --vnic-id "$VNIC_ID" --query 'data."nsg-ids"' --raw-output)"
           SL_IDS="$(oci network subnet get --subnet-id "$SUBNET_ID" --query 'data."security-list-ids"' --raw-output)"
