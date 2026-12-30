@@ -105,6 +105,16 @@ func RunDnsFeedsSchedulerForever(ctx context.Context, st FeedsStore) {
 			lastID = id
 			log.Printf("worker/dns.feeds : rafraîchissement enfilé (%s)", id)
 		default: // dnsFeedsWait
+			// Observateur de fraîcheur (N°368) : un job terminé que ce
+			// planificateur n'a PAS enfilé (rejeu administratif, course de
+			// redémarrage, reaper) ne doit pas attendre 6 h pour être
+			// PUBLIÉ — si l'état en base est plus frais que la dernière
+			// publication, on publie immédiatement (idempotent : publier
+			// deux fois le même état ne change rien).
+			if fresherDnsFeedState(ctx, st, lastPublish) {
+				lastPublish = publishDnsFeedsState(ctx, st)
+				log.Printf("worker/dns.feeds : état plus frais détecté — publié (%s)", lastPublish.Round(time.Second))
+			}
 			continue
 		}
 		// Observation du job en vol (statut lu EN BASE, jamais réseau).
@@ -283,4 +293,19 @@ func dnsFeedsEnvList(env, def string) []string {
 // alternates catégoriels (N°359 : « alternate = base + catégorie »).
 func dnsFeedsBaseList() []string {
 	return dnsFeedsEnvList("DNS_SHIELD_BASE_FEEDS", "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts")
+}
+
+// fresherDnsFeedState — vrai si une ligne dns_feed_state est plus récente que
+// la dernière publication SERVIE (et que la table existe).
+func fresherDnsFeedState(ctx context.Context, st FeedsStore, lastPublish time.Time) bool {
+	rows, err := st.ListDnsFeedState(ctx)
+	if err != nil || len(rows) == 0 {
+		return false
+	}
+	for _, r := range rows {
+		if r.UpdatedAt.After(lastPublish) {
+			return true
+		}
+	}
+	return false
 }
