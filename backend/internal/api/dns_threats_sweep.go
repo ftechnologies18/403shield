@@ -56,8 +56,12 @@ const dnsThreatsDefaultFeeds = "https://openphish.com/feed.txt"
 // les flux font quelques Mo ; 30 s et 64 Mo laissent la place aux mauvais
 // jours sans accepter l'infini.
 const (
-	dnsThreatFetchTimeout = 30 * time.Second
-	dnsThreatFetchLimit   = 64 << 20
+	// N°366 — l'export URLhaus authentifié (recent.csv) pèse ~83 Mo : 30 s / 64 Mo
+	// le condamnaient au timeout. 180 s / 128 Mo laissent la place aux mauvais
+	// jours (un corps > 128 Mo serait refusé — un flux honnête n'approche pas
+	// cette borne) ; le téléchargement est parallèle (voir RunDnsThreatsSweep).
+	dnsThreatFetchTimeout = 180 * time.Second
+	dnsThreatFetchLimit   = 128 << 20
 )
 
 // dnsThreatUserAgent — identité honnête exigée par les éditeurs de flux
@@ -187,20 +191,59 @@ func (a *API) RunDnsThreatsSweep() {
 	if len(feeds) == 0 {
 		return
 	}
+	// N°366 — téléchargement PARALLÈLE : chaque flux dans sa goroutine, les
+	// corps sont libérés dès parsing (un export de 83 Mo ne coexiste pas avec
+	// les autres). Le temps du passage devient max(flux) au lieu de sum(flux).
+	type fetched struct {
+		body []byte
+		err  error
+	}
+	results := make([]fetched, len(feeds))
+	arrived := make(chan int, len(feeds))
+	for i, u := range feeds {
+		// La réception sur « arrived » établit la précédence mémoire : le
+		// corps écrit par la goroutine est lu par la boucle d'absorption
+		// APRÈS l'envoi — sans course.
+		go func(i int, u string) {
+			defer func() {
+				if r := recover(); r != nil {
+					results[i] = fetched{err: fmt.Errorf("panique récupérée : %v", r)}
+				}
+				arrived <- i
+			}()
+			body, err := dnsThreatFetchFn(u)
+			results[i] = fetched{body: body, err: err}
+		}(i, u)
+	}
 	seen := map[string]bool{}
 	merged := []string{}
 	failed := []string{}
-	for _, u := range feeds {
-		body, err := dnsThreatFetchFn(u)
-		if err != nil {
+	// Première publication (N°366) : dès qu'un flux est rentré, on SERT — au
+	// boot, un export de 83 Mo (URLhaus) à 100 Ko/s ne doit pas laisser la
+	// liste de menaces vide pendant un quart d'heure. La publication finale
+	// ci-dessous (union en cas d'échec partiel) remplace ensuite ce socle.
+	first := true
+	arrivedCount := 0
+	for range feeds { // chaque goroutine rend la main exactement une fois
+		i := <-arrived
+		arrivedCount++
+		u := feeds[i]
+		if results[i].err != nil {
 			failed = append(failed, u)
-			log.Printf("bouclier DNS menaces : flux injoignable (%s) : %v", dnsFeedLabel(u), err)
+			log.Printf("bouclier DNS menaces : flux injoignable (%s) : %v", dnsFeedLabel(u), results[i].err)
 			continue
 		}
-		for _, h := range dnsshield.ParseThreatFeed(bytes.NewReader(body)) {
+		for _, h := range dnsshield.ParseThreatFeed(bytes.NewReader(results[i].body)) {
 			if !seen[h] {
 				seen[h] = true
 				merged = append(merged, h)
+			}
+		}
+		results[i].body = nil // corps libéré dès l'absorption
+		if first {
+			first = false
+			if n := dnsshield.SetThreatSet(append([]string(nil), merged...), time.Now().UTC()); n > 0 {
+				log.Printf("bouclier DNS menaces : première publication (%d domaines, %d/%d flux rentrés)", n, arrivedCount, len(feeds))
 			}
 		}
 	}

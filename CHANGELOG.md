@@ -10,6 +10,36 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-30 — N°366 — **CLÉ URLHAUS POSÉE EN PRODUCTION — ET LE FLUX DE 83 Mo QUI RÉVÈLE DEUX DÉFAUTS : téléchargement PARALLÈLE des flux, publication INCRÉMENTALE (première protection dès le premier flux rentré), bornes relevées — 1 374 domaines de menaces servis (contre 232)**
+
+### Le geste de l'exploitant
+- Clé Auth-Key abuse.ch (gratuite, auth.abuse.ch) posée dans `/etc/mikcloud/mikcloud.env`
+  (`URLHAUS_AUTH_KEY`, root:mikcloud 640, sauvegarde `.bak-20261230-urlhaus` avant pose) ; la clé ne
+  paraît dans AUCUN journal (`dnsFeedLabel` → `***`, vérifié).
+
+### Ce que le premier passage a révélé
+- L'export authentifié `recent.csv` pèse **83 Mo** ; à 30 s / 64 Mo (bornes N°343) il échouait en
+  `context deadline exceeded` après trois tentatives — 1 min 36 s perdue et 232 domaines seulement.
+- Débit mesuré depuis vm1 : **109 Ko/s** à 15 h, puis suffisant pour finir en moins de 3 min à 15 h 35 —
+  la bande passante d'abuse.ch varie ; le code doit tenir les deux régimes.
+
+### Les correctifs
+- Bornes : 180 s / 128 Mo par flux.
+- **Téléchargement parallèle** : chaque flux dans sa goroutine, absorption à l'arrivée (canal
+  `arrived` — la réception établit la précédence mémoire), corps libéré dès l'absorption ; le temps
+  du passage devient max(flux) au lieu de sum(flux).
+- **Publication incrémentale** : le PREMIER flux rentru publie déjà (OpenPhish en ~1 s) — au boot, la
+  liste de menaces n'est plus vide pendant que l'export de 83 Mo descend ; la publication finale
+  (union en cas d'échec partiel, conservation de l'ancien si tout échoue — sémantique N°343
+  inchangée) remplace ce socle quand tous les flux sont rentrés.
+- Résultat en production : première publication 232 domaines en 26 s, publication finale
+  **1 374 domaines (2 flux, 4 min 40 s)**. Si abuse.ch est lent, le système retombe sur OpenPhish
+  seul — honnêtement tracé — sans jamais vider la liste.
+
+### Contrôle
+- Tests du balayage (9) verts ; le test « tous en échec → ancien set servi » continue de passer avec
+  la publication incrémentale (rien n'est publié avant une première arrivée réussie).
+
 ## 2026-12-30 — N°365 — **CONSOLE /dns : QR CODE D'INSTALLATION, PARTAGE WHATSAPP ET GUIDE WINDOWS NATIF — l'onboarding d'un appareil devient un geste (flasher), le guide Windows « à venir » depuis N°345 est livré**
 
 ### Ce qui change pour l'utilisateur
