@@ -194,9 +194,12 @@ async fn refresh_kind(
         }
     }
 
-    // 5. UPSERT de l'état (le backend Go relit et publie).
+    // 5. UPSERT de l'état (le backend Go relit et publie). NOTE typage :
+    // domain_count est INTEGER (int4) — un paramètre Rust i64 serait envoyé
+    // en int8 et REJETÉ par PostgreSQL (correspondance stricte tokio-
+    // postgres) : on caste en i32 côté Rust, et on relit int4 → i32.
     let domains = merged.join("\n");
-    let count = merged.len() as i64;
+    let count: i32 = merged.len() as i32;
     let row = client
         .query_one(
             "INSERT INTO dns_feed_state (kind, domains, domain_count, updated_at)
@@ -212,7 +215,7 @@ async fn refresh_kind(
         .map_err(|e| JobError::Retryable(format!("UPSERT dns_feed_state : {e}")))?;
     let fetched = merged.len() as i64;
     Ok(Refreshed {
-        published: row.get::<_, i64>(0),
+        published: i64::from(row.get::<_, i32>(0)),
         fetched,
         kept_previous: false,
         failed_feeds: failed,
@@ -411,7 +414,7 @@ async fn previous_count(client: &Client, kind: &str) -> i64 {
         .query_opt("SELECT domain_count FROM dns_feed_state WHERE kind = $1", &[&kind])
         .await
     {
-        Ok(Some(row)) => row.get::<_, i64>(0),
+        Ok(Some(row)) => i64::from(row.get::<_, i32>(0)), // int4 (cf. NOTE typage)
         _ => 0,
     }
 }
