@@ -143,7 +143,7 @@ jobs:
           # N°285 — wg-peer.sh v2 (deploy/oracle/wg-peer.sh) posé/rafraîchi
           # AVANT tout le reste (idempotent : upgrade à chaud du v1 N°284 ;
           # cohabitation peers full-tunnel existants inchangée).
-          cat deploy/oracle/wg-peer.sh | ssh $SSH_OPTS "$DEPLOY_USER@$VM_HOST" 'sudo tee /opt/wireguard/wg-peer.sh >/dev/null && sudo chmod 700 /opt/wireguard/wg-peer.sh'
+          cat deploy/oracle/wg-peer.sh | ssh $SSH_OPTS "$DEPLOY_USER@$VM_HOST" 'sudo install -d -m 700 /opt/wireguard 2>/dev/null || { sudo mkdir -p /opt/wireguard && sudo chmod 700 /opt/wireguard; }; sudo tee /opt/wireguard/wg-peer.sh >/dev/null && sudo chmod 700 /opt/wireguard/wg-peer.sh'
           ssh $SSH_OPTS "$DEPLOY_USER@$VM_HOST" bash -s <<'REMOTE'
           set -euo pipefail
           echo "═══ 0. État actuel ═══"
@@ -274,7 +274,7 @@ jobs:
           SSH_OPTS="-i /tmp/oracle_key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20"
           # 1) wg-peer.sh v2 posé/rafraîchi (idempotent — une VM encore en v1
           #    N°284 est passée en v2 au vol, SANS toucher aux peers existants).
-          cat deploy/oracle/wg-peer.sh | ssh $SSH_OPTS "$DEPLOY_USER@$VM_HOST" 'sudo tee /opt/wireguard/wg-peer.sh >/dev/null && sudo chmod 700 /opt/wireguard/wg-peer.sh'
+          cat deploy/oracle/wg-peer.sh | ssh $SSH_OPTS "$DEPLOY_USER@$VM_HOST" 'sudo install -d -m 700 /opt/wireguard 2>/dev/null || { sudo mkdir -p /opt/wireguard && sudo chmod 700 /opt/wireguard; }; sudo tee /opt/wireguard/wg-peer.sh >/dev/null && sudo chmod 700 /opt/wireguard/wg-peer.sh'
           # 2) add-router : la clé publique du ROUTEUR (rapport wg_keygen) est
           #    embarquée côté serveur avec une PSK neuve ; le livret .router.txt
           #    (600 root) porte address/server_pub/psk/endpoint pour la console.
