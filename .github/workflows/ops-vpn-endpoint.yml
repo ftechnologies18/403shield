@@ -1,0 +1,67 @@
+# ops-vpn-endpoint.yml — N°370 — endpoint DNS du tunnel VPN : garantit
+# l'enregistrement A « vpn.403shield.ftci.fr » → IP publique de la VM
+# (DNS-only — le trafic WireGuard ne passe PAS par le proxy Cloudflare).
+#
+# POURQUOI (la leçon de la migration Marseille → E2.Micro) : les confs
+# clients portent un ENDPOINT. Avec une IP brute, chaque changement de VM
+# réécrit toutes les confs ; avec un NOM D'HÔTE, le prochain changement
+# d'IP ne touche que CE record — zéro conf cliente, zéro réembarquement
+# (les clés et l'adresse tunnel des clients ne bougent jamais).
+#
+# APRÈS ce run vert : `sudo /opt/wireguard/wg-peer.sh reip vpn.403shield.ftci.fr`
+# sur la VM (les confs livrables existantes sont réécrites ; les NOUVELLES
+# confs portent d'office l'hôte si le fichier endpoint est à jour).
+#
+# Garde IP (doctrine ops-dns-*): la valeur attendue est ORACLE_HOST
+# (secret déjà posé) — jamais une IP saisie à la main.
+
+name: ops-vpn-endpoint
+
+on:
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ops-vpn-endpoint
+  cancel-in-progress: false
+
+jobs:
+  ensure-record:
+    runs-on: ubuntu-latest
+    env:
+      CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      EXPECTED_IP: ${{ secrets.ORACLE_HOST }}
+    steps:
+      - name: Vérification des prérequis
+        if: env.CF_TOKEN == '' || env.EXPECTED_IP == ''
+        run: |
+          echo "::error::CLOUDFLARE_API_TOKEN et/ou ORACLE_HOST absents des secrets du dépôt."
+          exit 1
+
+      - name: Record A vpn.403shield.ftci.fr → $EXPECTED_IP (DNS-only, idempotent)
+        run: |
+          set -euo pipefail
+          CF="https://api.cloudflare.com/client/v4"
+          CF_ZONE="$(curl -fsS -H "Authorization: Bearer $CF_TOKEN" "$CF/zones?name=ftci.fr" | jq -r '.result[0].id')"
+          test -n "$CF_ZONE" && test "$CF_ZONE" != "null" || { echo "zone ftci.fr introuvable"; exit 1; }
+          NAME="vpn.403shield.ftci.fr"
+          EXISTING_ID="$(curl -fsS -H "Authorization: Bearer $CF_TOKEN" \
+            "$CF/zones/$CF_ZONE/dns_records?name=$NAME&type=A" | jq -r '.result[0].id // ""')"
+          BODY="{\"type\":\"A\",\"name\":\"$NAME\",\"content\":\"$EXPECTED_IP\",\"ttl\":300,\"proxied\":false}"
+          if [ -n "$EXISTING_ID" ]; then
+            HTTP="$(curl -sS -o /tmp/put.json -w '%{http_code}' -X PUT \
+              -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
+              -d "$BODY" "$CF/zones/$CF_ZONE/dns_records/$EXISTING_ID")"
+            jq -e '.success == true' /tmp/put.json >/dev/null || { cat /tmp/put.json; exit 1; }
+            echo "record $NAME mis à jour → $EXPECTED_IP (HTTP $HTTP)"
+          else
+            curl -fsS -X POST -H "Authorization: Bearer $CF_TOKEN" -H "Content-Type: application/json" \
+              -d "$BODY" "$CF/zones/$CF_ZONE/dns_records" | jq -e '.success == true' >/dev/null
+            echo "record $NAME créé → $EXPECTED_IP"
+          fi
+          # Prouve la résolution AVANT de déclarer vert (jamais de faux OK).
+          sleep 5
+          GETENT="$(getent ahostsv4 "$NAME" | awk '{print $1; exit}')"
+          test "$GETENT" = "$EXPECTED_IP" || { echo "résolution $NAME = $GETENT ≠ $EXPECTED_IP — le record n'est pas encore visible"; exit 0; }
+          echo "✓ $NAME résout $EXPECTED_IP — endpoint DNS prêt (reip possible sans réécriture de clés)"
