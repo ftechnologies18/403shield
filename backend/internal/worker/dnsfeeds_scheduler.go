@@ -166,16 +166,19 @@ func pendingDnsFeeds(ctx context.Context, st FeedsStore) int {
 
 // publishDnsFeedsState — relit dns_feed_state et publie chaque genre par
 // substitution atomique (SetThreatSet pour `threats`, SetCategorySet pour
-// `adult`/`gambling`). Retour : l'instant de publication (now si rien —
-// l'enfilage de rattrapage partira immédiatement).
+// `adult`/`gambling`). Retour : l'instant de DERNIÈRE PUBLICATION = le plus
+// grand updated_at servi (date d'écriture du worker) — c'est LUI qui fait
+// courir l'intervalle. Table vide ou illisible → instant ZÉRO : l'enfilage
+// de rattrapage part immédiatement (jamais 6 h de vide au premier
+// démarrage ou sur une table absente).
 func publishDnsFeedsState(ctx context.Context, st FeedsStore) time.Time {
 	rows, err := st.ListDnsFeedState(ctx)
 	if err != nil {
 		log.Printf("worker/dns.feeds : lecture dns_feed_state impossible (%v) — les agrégats en mémoire restent servis", err)
-		return time.Now()
+		return time.Time{}
 	}
 	if len(rows) == 0 {
-		return time.Now()
+		return time.Time{}
 	}
 	now := time.Now().UTC()
 	for _, r := range rows {
@@ -191,7 +194,14 @@ func publishDnsFeedsState(ctx context.Context, st FeedsStore) time.Time {
 			log.Printf("worker/dns.feeds : genre inconnu dans dns_feed_state (%s) — ignoré", r.Kind)
 		}
 	}
-	return now
+	// L'instant servi : le plus grand updated_at (tous genres confondus).
+	last := time.Time{}
+	for _, r := range rows {
+		if r.UpdatedAt.After(last) {
+			last = r.UpdatedAt
+		}
+	}
+	return last
 }
 
 // dnsFeedsPayload — le contrat v1 : UN ORDONNÉ de genres avec leurs URLs

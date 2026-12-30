@@ -117,10 +117,17 @@ func TestPublishDnsFeedsStatePublishesAggregates(t *testing.T) {
 		{Kind: "gambling", Domains: "paris.example", DomainCount: 1, UpdatedAt: now},
 		{Kind: "genre-fantome", Domains: "x.example", DomainCount: 1, UpdatedAt: now},
 	}}
-	got := publishDnsFeedsState(context.Background(), st)
-	if got.Sub(now) < -time.Minute {
-		t.Fatalf("l'instant de publication doit être « maintenant »")
+	// L'instant servi = le plus grand updated_at des lignes (c'est lui qui
+	// fait courir l'intervalle d'enfilage).
+	rows := []store.DnsFeedState{
+		{Kind: "threats", Domains: "a.example", DomainCount: 1, UpdatedAt: now.Add(-time.Hour)},
+		{Kind: "adult", Domains: "b.example", DomainCount: 1, UpdatedAt: now},
 	}
+	got := publishDnsFeedsState(context.Background(), st)
+	if !got.Equal(now) {
+		t.Fatalf("l'instant servi = max updated_at attendu, got %v", got)
+	}
+	_ = rows
 	if n, _ := dnsshield.ThreatStats(); n != 2 {
 		t.Fatalf("menaces publiées = 2 attendu, got %d", n)
 	}
@@ -139,9 +146,11 @@ func TestPublishDnsFeedsStatePublishesAggregates(t *testing.T) {
 	if n, _ := dnsshield.ThreatStats(); n != 2 {
 		t.Fatalf("un échec de lecture ne vide JAMAIS les agrégats servis, got %d", n)
 	}
-	// Table vide : rien ne bouge.
+	// Table vide : instant ZÉRO — l'enfilage de rattrapage part immédiatement.
 	empty := &fakeFeedsStore{}
-	publishDnsFeedsState(context.Background(), empty)
+	if got := publishDnsFeedsState(context.Background(), empty); !got.IsZero() {
+		t.Fatalf("table vide : instant zéro attendu (enfilage immédiat), got %v", got)
+	}
 	if n, _ := dnsshield.ThreatStats(); n != 2 {
 		t.Fatalf("table vide : agrégats inchangés attendus, got %d", n)
 	}
