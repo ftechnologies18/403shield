@@ -10,6 +10,7 @@ mod backoff;
 mod backup;
 mod contract;
 mod db;
+mod dnsfeeds;
 mod registry;
 
 use std::time::Duration;

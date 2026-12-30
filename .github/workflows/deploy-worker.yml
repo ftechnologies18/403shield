@@ -1,0 +1,110 @@
+name: deploy-worker
+
+# ═ N°368 — LE DÉPLOIEMENT DU WORKER RUST (mikcloud-worker) ═
+#
+# Le worker vivait sans chemin de déploiement en dépôt : binaire construit
+# et poussé à la main (SFTP depuis le poste, 28/12 N°358). Ce workflow est
+# la voie canonique : build release sur le runner (amd64 = arch de la VM
+# E2.Micro), SFTP vers la VM, installation AVEC SAUVEGARDE du binaire
+# précédent (rollback = un cp), restart + healthcheck, preuve des capacités
+# servies (la ligne de démarrage liste les types enregistrés — dns.feeds
+# doit y paraître, sinon le run est ROUGE).
+#
+# Idempotent et SUR : le worker ne tient aucun état (la file et
+# dns_feed_state vivent en base) — un restart n'interrompt qu'un job en
+# vol, repris par le reaper au démarrage suivant.
+#
+# Déclenchement : workflow_dispatch UNIQUEMENT (jamais de push automatique —
+# le backend et le worker sont déployés par gestes séparés et datés).
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build + deploy mikcloud-worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+      DEPLOY_USER: ${{ secrets.ORACLE_USER }}
+      SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+    steps:
+      - name: Garde — secrets de la VM
+        run: |
+          set -euo pipefail
+          for v in ORACLE_HOST DEPLOY_USER SSH_KEY; do
+            [ -n "${!v}" ] || { echo "✗ secret/env $v absent"; exit 1; }
+          done
+          echo "garde OK — cible *** (secret ORACLE_HOST)"
+
+      - uses: actions/checkout@v7
+
+      - name: Build release (linux amd64 — arch de la VM E2.Micro)
+        run: |
+          set -euo pipefail
+          cd worker-rs
+          cargo build --release 2>&1 | tail -3
+          file target/release/mikcloud-worker | grep -q "x86-64" || { echo "✗ binaire non-x86-64"; exit 1; }
+          cp target/release/mikcloud-worker /tmp/mikcloud-worker
+          sha256sum /tmp/mikcloud-worker | cut -c1-16
+
+      - name: Transfert + installation (sauvegarde, restart, preuve des capacités)
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null /tmp/oracle_key
+          printf '%s\n' "$SSH_KEY" > /tmp/oracle_key
+          SSH_OPTS="-i /tmp/oracle_key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20"
+          scp $SSH_OPTS /tmp/mikcloud-worker "$DEPLOY_USER@$ORACLE_HOST:/tmp/mikcloud-worker.new"
+          ssh $SSH_OPTS "$DEPLOY_USER@$ORACLE_HOST" 'sudo bash -s' <<'REMOTE'
+          set -euo pipefail
+          # Idempotent : le binaire courant est SAUVÉ (rollback = un cp).
+          STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+          if [ -x /opt/mikcloud-worker/mikcloud-worker ]; then
+            install -m 0755 -o mikcloud -g mikcloud /opt/mikcloud-worker/mikcloud-worker "/opt/mikcloud-worker/mikcloud-worker.bak-$STAMP"
+            echo "✓ binaire précédent sauvegardé (.bak-$STAMP)"
+          fi
+          install -m 0755 -o mikcloud -g mikcloud /tmp/mikcloud-worker.new /opt/mikcloud-worker/mikcloud-worker
+          rm -f /tmp/mikcloud-worker.new
+          systemctl restart mikcloud-worker
+          sleep 2
+          systemctl is-active mikcloud-worker || { journalctl -u mikcloud-worker -n 20 --no-pager; exit 1; }
+          echo "✓ mikcloud-worker actif"
+          REMOTE
+          rm -f /tmp/oracle_key /tmp/mikcloud-worker
+
+      - name: Preuve — capacités servies par le worker déployé
+        run: |
+          set -euo pipefail
+          install -m 600 /dev/null /tmp/oracle_key
+          printf '%s\n' "$SSH_KEY" > /tmp/oracle_key
+          SSH_OPTS="-i /tmp/oracle_key -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20"
+          ssh $SSH_OPTS "$DEPLOY_USER@$ORACLE_HOST" 'sudo bash -s' <<'REMOTE'
+          set -euo pipefail
+          # La ligne de démarrage liste les capacités du build : backup.export
+          # ET dns.feeds doivent y paraître (sinon le run est ROUGE — la
+          # doctrine « aucun faux chiffre » du déploiement).
+          LINE=$(journalctl -u mikcloud-worker --since "2 minutes ago" --no-pager | grep -oE 'capacités : \[.*\]' | tail -1)
+          echo "ligne de démarrage : $LINE"
+          echo "$LINE" | grep -q 'backup.export' || { echo "✗ backup.export absent des capacités"; exit 1; }
+          echo "$LINE" | grep -q 'dns.feeds' || { echo "✗ dns.feeds absent des capacités"; exit 1; }
+          echo "✓ worker : capacités backup.export + dns.feeds servies"
+          REMOTE
+          rm -f /tmp/oracle_key
+
+      - name: Résumé
+        if: always()
+        run: |
+          {
+            echo "### deploy-worker"
+            echo "- binaire : \`worker-rs/target/release/mikcloud-worker\` (amd64, cargo release)"
+            echo "- rollback : \`/opt/mikcloud-worker/mikcloud-worker.bak-<stamp>\` (un \`install\` + \`systemctl restart\`)"
+            echo "- le worker ne tient aucun état : file \`jobs\` et \`dns_feed_state\` vivent en base"
+          } >> "$GITHUB_STEP_SUMMARY"

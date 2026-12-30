@@ -36,6 +36,10 @@ pub async fn dispatch(job: &ClaimedJob) -> Result<CapabilityResult, JobError> {
             let payload = contract::parse_backup_export(&job.payload)?;
             crate::backup::run(&payload).await
         }
+        contract::DNS_FEEDS => {
+            let payload = contract::parse_dns_feeds(&job.payload)?;
+            crate::dnsfeeds::run(&payload).await
+        }
         // Capacités v2+ (threatfeed.parse, csv.export) : refus explicite
         // tant que le module n'est pas enregistré — jamais un rejeu fantôme.
         other => Err(JobError::Permanent(format!(
@@ -46,7 +50,7 @@ pub async fn dispatch(job: &ClaimedJob) -> Result<CapabilityResult, JobError> {
 
 /// supported_types — inventaire des capacités de CE build (healthcheck).
 pub fn supported_types() -> &'static [&'static str] {
-    &[contract::BACKUP_EXPORT]
+    &[contract::BACKUP_EXPORT, contract::DNS_FEEDS]
 }
 
 #[cfg(test)]
@@ -84,5 +88,34 @@ mod tests {
             JobError::Permanent(msg) => assert!(msg.contains("version"), "{msg}"),
             other => panic!("mauvaise erreur : {other:?}"),
         }
+    }    #[tokio::test]
+    async fn dns_feeds_version_inconnue_est_permanente() {
+        // Version inconnue : Permanent explicite, jamais de rejeu fantôme —
+        // le bras dns.feeds est atteint (type reconnu, contrat incompris).
+        let err = dispatch(&job("dns.feeds", 999, json!({"version": 999, "kinds": []})))
+            .await
+            .expect_err("v999");
+        assert!(matches!(err, JobError::Permanent(_)), "{err:?}");
+    }
+
+    #[test]
+    fn dns_feeds_v1_parse_le_contrat_complet() {
+        // v1 complète : trois genres, base de soustraction, urls publiques.
+        let p = json!({"version": 1, "kinds": [
+            {"kind": "threats", "urls": ["https://openphish.com/feed.txt"]},
+            {"kind": "adult", "urls": ["https://a.example/hosts"], "base": ["https://b.example/hosts"]},
+            {"kind": "gambling", "urls": ["https://g.example/hosts"], "base": []}
+        ]});
+        let got = contract::parse_dns_feeds(&p).expect("v1 valide");
+        assert_eq!(got.kinds.len(), 3);
+        assert_eq!(got.kinds[1].base, vec!["https://b.example/hosts"]);
+        // Champs inconnus : refus franc (deny_unknown_fields).
+        let bad = json!({"version": 1, "kinds": [], "surprise": true});
+        assert!(contract::parse_dns_feeds(&bad).is_err());
+        // Vide : refus franc.
+        let empty = json!({"version": 1, "kinds": []});
+        assert!(contract::parse_dns_feeds(&empty).is_err());
     }
 }
+
+

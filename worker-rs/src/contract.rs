@@ -108,3 +108,58 @@ mod tests {
         assert!(matches!(err, ContractError::InvalidPayload(_)));
     }
 }
+
+// ── N°368 — capacité `dns.feeds` v1 ────────────────────────────────────────
+//
+// Le rafraîchissement des listes du bouclier DNS (menaces URLhaus/OpenPhish,
+// catégories adulte/jeux d'argent) quitte le processus API pour le worker :
+// un export URLhaus de 83 Mo ne coexiste plus avec les requêtes DoH/DoT/UDP53
+// sur une VM de 1 Go. La clause RÉFÉRENCES-SEULEMENT du N°358 s'applique
+// INTEGRALEMENT : le payload ne porte QUE des URLs PUBLIQUES — la clé
+// Auth-Key abuse.ch reste dans l'ENV du worker (URLHAUS_AUTH_KEY), exactement
+// comme BACKUP_KEY ; l'export authentifié est reconstruit par le worker.
+// Le résultat n'est pas un fichier mais des lignes `dns_feed_state` — le
+// backend Go relit la table et publie les agrégats atomiquement (la mémoire
+// du résolveur vit dans le processus Go, jamais dans le worker).
+
+/// Type de la capacité de rafraîchissement des listes DNS.
+pub const DNS_FEEDS: &str = "dns.feeds";
+/// Version courante du contrat `dns.feeds`.
+pub const DNS_FEEDS_VERSION: i32 = 1;
+
+/// Un genre de listes à rafraîchir (références publiques uniquement).
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsFeedKindV1 {
+    /// Genre : `threats` | `adult` | `gambling` (contrat Go ↔ Rust).
+    pub kind: String,
+    /// Flux publics du genre (format « hosts » ou un-domaine/URL par ligne).
+    pub urls: Vec<String>,
+    /// Flux de BASE à soustraire (categories « alternate = base + genre ») —
+    /// la publicité ne rejoint jamais une catégorie de filtrage.
+    #[serde(default)]
+    pub base: Vec<String>,
+}
+
+/// Payload de `dns.feeds` v1.
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsFeedsV1 {
+    pub version: i32,
+    pub kinds: Vec<DnsFeedKindV1>,
+}
+
+/// parse_dns_feeds — valide la version puis le schéma du payload.
+pub fn parse_dns_feeds(payload: &Value) -> Result<DnsFeedsV1, ContractError> {
+    let raw_version = payload
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| ContractError::InvalidPayload("champ « version » manquant".into()))?;
+    check_version(&[DNS_FEEDS_VERSION], raw_version as i32)?;
+    let parsed: DnsFeedsV1 = serde_json::from_value(payload.clone())
+        .map_err(|e| ContractError::InvalidPayload(e.to_string()))?;
+    if parsed.kinds.is_empty() {
+        return Err(ContractError::InvalidPayload("aucun genre à rafraîchir".into()));
+    }
+    Ok(parsed)
+}

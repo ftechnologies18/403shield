@@ -153,8 +153,20 @@ func main() {
 	// « threats » des profils devient OPÉRATIONNEL dès le boot ; fail-open :
 	// un flux injoignable ne vide jamais l'agrégat précédent. Aucune écriture
 	// store (état rebuildable, jamais persisté).
-	go engine.RunDnsThreatsSweepForever()
-	go engine.RunDnsCategoriesSweepForever() // N°359 — catégories adulte/jeux d'argent vivantes
+	// N°368 — les listes du bouclier DNS passent au WORKER RUST (capacité
+	// dns.feeds) quand le flag est armé : les téléchargements lourds (export
+	// URLhaus 83 Mo, alternates StevenBlack) quittent le processus qui sert
+	// DoH/DoT/UDP53 ; le backend reste propriétaire de la mémoire du
+	// résolveur (dns_feed_state relu et publié par substitution atomique).
+	// OFF (défaut) = les balayages internes Go restent seuls en service —
+	// retour arrière immédiat par flag, le repli n'est jamais supprimé.
+	if worker.CapabilityEnabled("dns_feeds") {
+		go worker.RunDnsFeedsSchedulerForever(context.Background(), st)
+		log.Printf("N°368 — listes du bouclier DNS via worker Rust (WORKER_CAP_DNS_FEEDS=on) — balayages Go internes désactivés (repli conservé)")
+	} else {
+		go engine.RunDnsThreatsSweepForever()
+		go engine.RunDnsCategoriesSweepForever() // N°359 — catégories adulte/jeux d'argent vivantes
+	}
 	// N°347 — balayage horaire du canal B2C de l'abonnement DNS « TOURACO »
 	// (vitrine /dns — miroir strict du balayage VPN N°301, SANS le
 	// réseau) : termes des commandes provisionnées (le droit cesse, les

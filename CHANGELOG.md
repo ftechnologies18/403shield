@@ -10,6 +10,97 @@ sous-marque FTech CI) ; l'historique ci-dessous conserve les noms d'époque.
 N°319 : le DÉPÔT GitHub lui-même devient `ftechnologies18/403shield`
 (anciennes URL redirigées en 301 par GitHub — web, git et API).
 
+## 2026-12-30 — N°369 — **VITRINE /dns : LA TRANSPARENCE VIVANTE — les compteurs RÉELS du bouclier (base de production) sous le hero : domaines de menaces, adulte, profils actifs, blocages 30 j, canaux — jamais un chiffre de marketing**
+
+- `DnsLiveStats` (frontend/src/components/landing/dns-live-stats.tsx) : lit `GET
+  /api/public/dns/stats` (N°363, anonyme, cacheable, CORS public) et rend 4 compteurs + l'état des trois
+  canaux. Doctrine « aucun faux chiffre » portée à la vitrine : chaque nombre vient de la base.
+- `ProductPage` gagne un slot `underHero` optionnel (rendu sous le hero) — la page produit reste
+  générique pour les 4 produits ; seule /dns l'utilise.
+- Tolérant par design : stats injoignables → le bloc se retire, la vitrine ne dépend JAMAIS de la
+  télémétrie. `tsc` + `eslint` verts.
+
+## 2026-12-30 — N°368 — **LE WORKER RUST PREND LES LISTES DU BOUCLIER DNS (capacité `dns.feeds` v1) — l'export URLhaus de 83 Mo et les alternates StevenBlack quittent le processus API (DoH/DoT/UDP53) pour un processus isolé ; le backend reste propriétaire de la mémoire du résolveur**
+
+### Le contrat (clause références-seulement du N°358, intégralement)
+- Payload : genres + URLs PUBLIQUES seulement ; l'export authentifié URLhaus est RECONSTRUIT par le
+  worker depuis SON env (`URLHAUS_AUTH_KEY` / `URLHAUS_EXPORT_URL`) — la clé ne traverse jamais la
+  file, exactement comme `BACKUP_KEY`. Le payload Go FILTRE toute URL portant la clé par défense en
+  profondeur (`dnsFeedsURLIsPrivate`).
+- Livrable : pas un fichier — des lignes `dns_feed_state` (kind, domains, domain_count, updated_at ;
+  DDL idempotent côté Go ET worker, miroir de la table jobs). Le backend relit et publie par
+  substitution atomique (`SetThreatSet` / `SetCategorySet`) : la mémoire du résolveur vit dans le
+  processus Go, jamais dans le worker.
+
+### worker-rs/src/dnsfeeds.rs
+- Par genre : téléchargements via curl système (600 s, 128 Mo, UA honnête — AUCUNE nouvelle
+  dépendance Rust : la feature tokio « process » seule est ajoutée), parseurs portés de
+  dnsshield (format URL/OpenPhish — les lignes CSV URLhaus résolvent par leur première URL ; format
+  « hosts » pour les catégories avec IP de gauche et noms à un label écartés), SOUSTRACTION de la
+  base (publicité) des alternates, UNION avec la ligne précédente en cas d'échec partiel
+  (non-régression N°343), UPSERT idempotent.
+- Fail-open honnête : tous les flux d'un genre en échec → la ligne précédente reste servie ; aucun
+  genre servi du tout → `Retryable` (rejeu au backoff). `result_ref` = résumé lisible par genre.
+- 6 nouveaux tests Rust (parseurs CSV/hosts/confusables, clé masquée dans les journaux, contrat) —
+  24/24 verts ; build release validé (rustc 1.101).
+
+### backend (Go)
+- `internal/worker/dnsfeeds_scheduler.go` : flag `WORKER_CAP_DNS_FEEDS=on` (OFF par défaut — repli
+  = les balayages Go internes N°343/359/366, jamais supprimés). Tick 60 s : publication de l'état
+  PERSISTÉ au boot (un redémarrage ne laisse jamais les listes vides — le fast-path N°366, devenu
+  durable), observation du job en vol, enfilage à l'intervalle échu (`WORKER_DNS_FEEDS_INTERVAL_HOURS`,
+  défaut 6 h) avec anti-empilement. La confirmation ne peut plus attendre un intervalle entier :
+  cicatrice « cadence 48 h » du planificateur backup.
+- `store/pg_dnsfeeds.go` + DDL dans `pg_schema.go` ; 3 tests Go (décision pure du tick, payload sans
+  secret, publication des agrégats) — suite complète verte.
+- `main.go` : bascule balayages internes ↔ worker par le flag.
+
+### deploy-worker.yml (NOUVEAU — le chemin de déploiement du worker n'existait pas)
+- Build release sur le runner, SFTP, installation AVEC SAUVEGARDE du binaire précédent (rollback =
+  un `install`), restart, preuve des capacités servies (la ligne de démarrage doit lister
+  `backup.export` ET `dns.feeds`, sinon run ROUGE — doctrine « aucun faux chiffre » au déploiement).
+- `deploy-oracle` préserve désormais aussi `WORKER_CAP_DNS_FEEDS` / `WORKER_DNS_FEEDS_INTERVAL_HOURS`.
+
+## 2026-12-30 — N°367 — **LE VPN WIREGUARD RÉPARÉ APRÈS LA MIGRATION E2.Micro — wg0 et wg-mini RECONSTITUÉS de zéro, UDP/51820 ouvert et PROUVÉ de l'extérieur, intégration Go↔wg-mini vérifiée (HMAC), la voie de déploiement du worker/wg-mini réparée (arm64 → amd64)**
+
+### Le constat (migration E2.Micro, 30/12)
+- Rien du stack WireGuard n'existait sur la nouvelle VM : `wg-quick@wg0` et `wg-mini` inactifs,
+  `/opt/wireguard`, `/etc/wireguard` et le binaire ABSENTS ; 6 peers et 5 commandes B2C héritées en
+  base. Cause racine : les gestes d'installation n'avaient jamais été rejoués après la migration
+  (clés serveur non migrées par conception).
+
+### Les correctifs de VOIE (avant de pouvoir réinstaller)
+- `ops-wg.yml` : `/opt/wireguard` CRÉÉ avant le `tee` du script wg-peer.sh (les DEUX occurrences
+  du geste — sur une VM recréée le répertoire n'existe pas, le tee échouait en « No such file or
+  directory »).
+- `ops-wg-mini-install.yml` : entrée `goarch` (défaut **amd64**) primant la variable de dépôt
+  `ORACLE_GOARCH` restée **arm64** de l'ère A1 — le binaire construit aurait été inexécutable sur
+  l'E2.Micro x86-64 (le PUT /actions/variables exige un jeton d'écriture que le coffre n'a pas :
+  l'entrée prime, valeur par défaut corrigée).
+
+### Le rétablissement (chaîne complète vérifiée)
+- `ops-wg mode=install` : wg0.conf généré (clés NEUVES — 10.8.0.0/24, ListenPort 51820), endpoint =
+  IP publique actuelle, ip_forward persisté, iptables INPUT/FORWARD/MASQUERADE, `wg-quick@wg0`
+  actif, smoke tests locaux verts.
+- `ops-wg-mini-install` : wg-mini v6 construit en **amd64**, installé (`/usr/local/bin/wg-mini`),
+  secret HMAC neuf (`/etc/mikcloud/wg-mini.env`), `WG_MINI_URL`/`WG_MINI_SECRET` alignés dans
+  `mikcloud.env`, backend redémarré, PREUVE de version (ping signé doit échoer `v6`) + smoke HMAC
+  add/remove — tout vert.
+- Security List : UDP/51820 **déjà couvert** par `mikcloud-sl` (vérifié par API, discipline
+  relire-compter-avant-PUT).
+- PREUVE EXTERNE : 8 paquets UDP envoyés depuis vm2 capturés par `tcpdump` sur ens3 de vm1 (la
+  chaîne SL → iptables → wg0 est ouverte ; WireGuard ignore silencieusement les paquets non
+  authentifiés, la capture le prouve).
+- Intégration Go↔wg-mini : `GET /api/admin/vpn/overview` → `mini.reachable: true` (ping HMAC signé
+  par le processus Go) ; sweep quotas/invités B2C relancés au boot ; la boutique VPN B2C (acc-main)
+  restait ouverte — le provisioning des commandes `paid` est de nouveau possible.
+- Les clients de l'ancienne VM doivent récupérer leur configuration (référence MCV- + e-mail, «
+  Récupérer ma configuration ») : les clés serveur sont neuves, les confs héritées sont mortes par
+  conception (host change = re-provisioning).
+- `TUNNEL_PUBLIC_URL` (retour GeniusPay des commandes VPN, défaut legacy `tunnel.ftci.fr`) posé en
+  production vers la console (`/shop?order=` y redirige 308 vers la caisse du site en conservant la
+  référence).
+
 ## 2026-12-30 — N°366 — **CLÉ URLHAUS POSÉE EN PRODUCTION — ET LE FLUX DE 83 Mo QUI RÉVÈLE DEUX DÉFAUTS : téléchargement PARALLÈLE des flux, publication INCRÉMENTALE (première protection dès le premier flux rentré), bornes relevées — 1 374 domaines de menaces servis (contre 232)**
 
 ### Le geste de l'exploitant

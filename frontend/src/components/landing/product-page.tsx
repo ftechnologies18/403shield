@@ -179,12 +179,15 @@ function ShareButton({ label, title }: { label: string; title: string }) {
 }
 
 export interface ProductPageProps {
+  /** N°369 — bloc optionnel rendu SOUS le hero (ex. transparence vivante
+   * de la vitrine /dns) : la page produit reste générique. */
+  underHero?: React.ReactNode;
   page: ProductPageKey;
   onSignIn: () => void;
   onSignUp: () => void;
 }
 
-export default function ProductPage({ page, onSignIn, onSignUp }: ProductPageProps) {
+export default function ProductPage({ page, onSignIn, onSignUp, underHero }: ProductPageProps) {
   const lang = useHotspotStore((s) => s.lang) as Lang;
   const setLang = useHotspotStore((s) => s.setLang);
   const copy = landingCopy[lang];
@@ -311,6 +314,8 @@ export default function ProductPage({ page, onSignIn, onSignUp }: ProductPagePro
             </Reveal>
           </div>
         </section>
+
+        {underHero ? <div className="mt-2 sm:mt-4">{underHero}</div> : null}
 
         {/* SOUS-NAV STICKY D'ANCRES (pattern Vercel/Linear — le
             visiteur voit toute la page d'un coup d'œil) */}

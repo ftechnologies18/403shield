@@ -11,6 +11,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import ProductPage from "@/components/landing/product-page";
 import SignupModal from "@/components/landing/signup-modal";
+import { DnsLiveStats } from "@/components/landing/dns-live-stats";
 
 export default function DnsPage() {
   const router = useRouter();
@@ -22,6 +23,11 @@ export default function DnsPage() {
         page="dns"
         onSignIn={() => router.push("/login")}
         onSignUp={() => setSignupOpen(true)}
+        underHero={
+          <DnsLiveStats
+            apiBase={(process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "")}
+          />
+        }
       />
       {/* SignupModal global — ouvrable depuis la page produit. */}
       <SignupModal open={signupOpen} onOpenChange={setSignupOpen} />

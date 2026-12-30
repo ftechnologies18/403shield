@@ -986,6 +986,16 @@ func (p *PG) ensureSchema() error {
                         created_at  TEXT NOT NULL
                 )`,
 		`CREATE INDEX IF NOT EXISTS idx_dns_events_profile ON dns_events (profile_id, created_at)`,
+		// N°368 — état des listes du bouclier DNS écrites par le worker Rust
+		// (capacité dns.feeds) : le canal de retour worker → backend (le
+		// planificateur Go relit et publie par substitution atomique). DDL
+		// idempotent aligné mot pour mot sur worker-rs/src/dnsfeeds.rs.
+		`CREATE TABLE IF NOT EXISTS dns_feed_state (
+                        kind         TEXT PRIMARY KEY,
+                        domains      TEXT NOT NULL DEFAULT '',
+                        domain_count INTEGER NOT NULL DEFAULT 0,
+                        updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+                )`,
 		// N°346 — LIAISONS « toute la maison » du bouclier DNS (résolveur
 		// UDP/53) : IP publique du logement → profil de filtrage. Le DNS
 		// classique n'a AUCUN champ d'identification — l'IP source est
